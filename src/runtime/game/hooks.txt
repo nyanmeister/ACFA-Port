@@ -23,3 +23,5 @@
 0x0008ad48 menu_frame              # every frame: pads to key messages (menu mouse: probe, hover; menu_mouse.cpp)
 0x002d9248 menu_dispatch           # dialog manager: a key message to its top dialog (stops the menu mouse probe)
 0x002d9008 menu_dispatch_sys       # the system dialog manager's (same)
+0x00a77000 hit_segment_leaf        # collision: segment against one node's triangles, pre-filtered (hit_filter.h)
+0x00a7c940 hit_sphere_leaf         # collision: sphere against a run of triangles, pre-filtered (hit_filter.h)
