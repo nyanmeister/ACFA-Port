@@ -135,6 +135,12 @@ HostUsage host_usage() {
 }  // namespace
 
 int main(int argc, char** argv) {
+  // --version answers before anything is created or opened: it identifies the binary being run.
+  for (int i = 1; i < argc; ++i)
+    if (std::string(argv[i]) == "--version") {
+      std::printf("acfa %s\n", ACFA_VERSION);
+      return 0;
+    }
   Config& c = cfg();
   fs::path root = fs::current_path();
   // Where everything machine-local lives: --data DIR (the launcher's data folder), by default
