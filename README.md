@@ -108,6 +108,7 @@ All keys can be changed in game under **SYSTEM > PC SETTINGS**, which also shows
 
 - Display mode, resolution, render scale (50–200 %) and frame rate (30, 60, 120, 144, your display's rate or uncapped) are set in the launcher or in game under **SYSTEM > PC SETTINGS**. Game speed is the same at every frame rate.
 - The launcher has presets for modest PCs and handhelds under **More...**.
+- **Colour grade** (`grade` in `settings.ini` under `[display]`, or `--grade` for one run): `off` (the game's own colours), `horizon`, `ember` or `clarity`; `grade_strength` from 0 to 100. It changes the finished picture only and leaves the cyan interface as it is.
 - **ORDER MATCH AI FIXES** (PC SETTINGS > GAME, on by default) corrects slips in some ORDER MATCH opponents' AI scripts. They then fight as their scripts were written, and some are harder than on the PS3. Turn it OFF to play them as on the PS3.
 - Settings and saves are in `Saved Games\ARMORED CORE for Answer`. **More...** in the launcher backs up and restores saves. Saves don't work on a PS3.
 - PS3 saves work once you have decrypted them. Copy each save folder (named 'BLUS30187...') into the savedata folder above.

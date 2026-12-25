@@ -40,7 +40,13 @@ const char* const kDisplay =
     "# Source of the game's vertical blank: auto (the display's own when its refresh is a whole\n"
     "# multiple of fps, else a clock, with tearing allowed for variable-refresh displays), display\n"
     "# or clock\n"
-    "pacing = auto\n";
+    "pacing = auto\n"
+    "# Colour grade on the finished picture: off (the game's own colours), horizon (cool shadows,\n"
+    "# pale highlights), ember (cool shadows, warm fog and highlights) or clarity (more contrast and\n"
+    "# stronger existing colours). The cyan interface is left as it is.\n"
+    "grade = off\n"
+    "# How much of the grade is applied, in percent (0 to 100)\n"
+    "grade_strength = 100\n";
 
 const char* const kMouse =
     "[mouse]\n"
@@ -310,6 +316,8 @@ Display read_display(const Ini& ini) {
   if (int v = std::atoi(ini.get_or("display", "render_scale", "100").c_str()); v >= kRenderScaleMin && v <= kRenderScaleMax)
     d.render_scale = v;
   d.monitor = ini.get_or("display", "monitor", "");
+  if (std::string g = ini.get_or("display", "grade", "off"); grade_known(g)) d.grade = g;
+  if (int v = std::atoi(ini.get_or("display", "grade_strength", "100").c_str()); v >= 0 && v <= 100) d.grade_strength = v;
   std::string win = ini.get_or("display", "window", "1280x720");
   int w = 0, h = 0;
   if (std::sscanf(win.c_str(), "%dx%d", &w, &h) == 2 && w >= 640 && h >= 360 && w <= 16384 && h <= 16384) {
@@ -327,7 +335,11 @@ void write_display(Ini& ini, const Display& d) {
   ini.set("display", "fullscreen_mode", fullscreen_text(d));
   ini.set("display", "render_scale", std::to_string(d.render_scale));
   ini.set("display", "monitor", d.monitor);
+  ini.set("display", "grade", d.grade);
+  ini.set("display", "grade_strength", std::to_string(d.grade_strength));
 }
+
+bool grade_known(const std::string& name) { return name == "off" || name == "horizon" || name == "ember" || name == "clarity"; }
 
 const char* mode_name(Mode m) { return m == Mode::Borderless ? "borderless" : m == Mode::Fullscreen ? "fullscreen" : "windowed"; }
 

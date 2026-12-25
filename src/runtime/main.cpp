@@ -211,6 +211,8 @@ int main(int argc, char** argv) {
     acfa::settings::Display d = settings::display();
     c.fps = d.fps;
     c.pacing = d.pacing;
+    c.grade = d.grade;
+    c.grade_strength = d.grade_strength;
     c.fullscreen = d.mode == acfa::settings::Mode::Borderless;
     c.window_w = d.width;
     c.window_h = d.height;
@@ -228,6 +230,15 @@ int main(int argc, char** argv) {
     else if (a == "--warm-shaders") c.warm_shaders = true;
     else if (a == "--shader-manifest") shader_manifest = next();
     else if (a == "--pacing") c.pacing = next();
+    else if (a == "--grade") {
+      std::string v = next();
+      if (!acfa::settings::grade_known(v)) {
+        std::fprintf(stderr, "--grade %s: use off, horizon, ember or clarity\n", v.c_str());
+        return 2;
+      }
+      c.grade = v;
+    }
+    else if (a == "--grade-strength") c.grade_strength = std::clamp(std::atoi(next().c_str()), 0, 100);
     else if (a == "--fps") {
       std::string v = next();
       c.fps = v == "display" ? 0 : v == "uncapped" ? acfa::settings::kFpsUncapped : std::max(30.0, std::atof(v.c_str()));

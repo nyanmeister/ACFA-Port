@@ -58,6 +58,34 @@ VSOut vs_main(uint id : SV_VertexID) {
 float4 ps_main(VSOut i) : SV_Target { return float4(t0.Sample(s0, i.uv).rgb, 1); }
 )";
 
+// The colour grade (settings: [display] grade): the blit's pixel shader with a shift added to the
+// finished picture. The shift is masked so that it leaves alone what must keep its colour: the
+// cyan interface (cyan-dominant and bright), already saturated pixels, near-black and near-white.
+// One shader per grade, its numbers written into the source: no constant buffer to keep in step.
+// The curves were tuned by eye on this game's fog and armour (the grade.glsl prototype they come
+// from was compared on captured frames); change them as a set, not one number at a time.
+std::string grade_hlsl(const std::string& grade, int strength_percent) {
+  const char* shift = grade == "horizon" ? "lerp(float3(-0.037, -0.004, 0.045), float3(0.014, 0.022, 0.034), light) + 0.29 * (y - 0.475) + 0.36 * tint"
+                      : grade == "ember" ? "lerp(float3(-0.032, 0.007, 0.029), float3(0.089, 0.024, -0.040), light) + 0.21 * (y - 0.46) + 0.45 * tint"
+                                         : "0.41 * (y - 0.495) + 0.73 * tint";  // clarity
+  return std::string(kBlitHlsl) + acfa::strprintf(R"(
+float4 ps_grade(VSOut i) : SV_Target {
+  float3 color = t0.Sample(s0, i.uv).rgb;
+  float y = dot(color, float3(0.2126, 0.7152, 0.0722));
+  float3 tint = color - y;
+  float hi = max(color.r, max(color.g, color.b));
+  float lo = min(color.r, min(color.g, color.b));
+  float cyan = min(color.g, color.b) - color.r;
+  float hud = smoothstep(0.075, 0.22, cyan) * smoothstep(0.33, 0.63, hi);
+  float mask = (1.0 - hud) * (1.0 - smoothstep(0.22, 0.55, hi - lo));
+  mask *= smoothstep(0.035, 0.29, y) * (1.0 - smoothstep(0.73, 0.985, y));
+  float light = smoothstep(0.27, 0.83, y);
+  float3 shift = %s;
+  return float4(saturate(color + mask * %.4f * shift), 1);
+}
+)", shift, double(std::clamp(strength_percent, 0, 100)) / 100.0);
+}
+
 }  // namespace
 
 Device& device() { return g_dev; }
@@ -228,7 +256,11 @@ bool device_init(void* hwnd) {
   adapter->Release();
   dxdev->Release();
   ID3DBlob* vs = compile_hlsl(kBlitHlsl, "vs_main", "vs_5_0");
-  ID3DBlob* ps = compile_hlsl(kBlitHlsl, "ps_main", "ps_5_0");
+  const bool graded = cfg().grade != "off" && cfg().grade_strength > 0;
+  ID3DBlob* ps = graded ? compile_hlsl(grade_hlsl(cfg().grade, cfg().grade_strength), "ps_grade", "ps_5_0") : nullptr;
+  if (graded && !ps) LOG_W("gpu", "colour grade '%s' did not compile; showing the game's own colours", cfg().grade.c_str());
+  if (ps) LOG_I("gpu", "colour grade: %s at %d %%", cfg().grade.c_str(), cfg().grade_strength);
+  if (!ps) ps = compile_hlsl(kBlitHlsl, "ps_main", "ps_5_0");
   if (!vs || !ps) return false;
   g_dev.dev->CreateVertexShader(vs->GetBufferPointer(), vs->GetBufferSize(), nullptr, &g_blit_vs);
   g_dev.dev->CreatePixelShader(ps->GetBufferPointer(), ps->GetBufferSize(), nullptr, &g_blit_ps);

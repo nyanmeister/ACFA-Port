@@ -20,6 +20,8 @@ struct Config {
   std::string priority;             // process priority class: "" (normal), "above-normal", "high"
   std::string pacing = "auto";      // emulated vblank source (gpu/display.h): auto | display | clock
   int render_scale = 0;             // percent; 0 = the settings file's (development override --render-scale)
+  std::string grade = "off";        // colour grade on the finished picture: off | horizon | ember | clarity (--grade)
+  int grade_strength = 100;         // percent of the grade's full effect (--grade-strength)
   std::atomic<double> fps{60};      // game frame rate target (--fps N | display: 0 = the display's refresh | uncapped: -1); PC SETTINGS changes it
   bool fullscreen = false;          // start in borderless fullscreen (F11 / Alt+Enter toggle)
   bool windowed = false;            // --windowed: a window whatever the settings say
