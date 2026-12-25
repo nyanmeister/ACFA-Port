@@ -337,6 +337,13 @@ void install_fault_handler() {
   sa.sa_flags = SA_SIGINFO | SA_ONSTACK;
   sigemptyset(&sa.sa_mask);
   for (int sig : {SIGSEGV, SIGBUS, SIGILL, SIGFPE}) sigaction(sig, &sa, nullptr);
+  // An instrumented build that is stopped from outside (SIGTERM) still writes its profile; an
+  // ordinary build keeps the default action.
+  if (__llvm_profile_write_file)
+    signal(SIGTERM, [](int) {
+      write_profile_counters();
+      _exit(0);
+    });
 }
 #endif
 

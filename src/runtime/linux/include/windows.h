@@ -121,10 +121,21 @@ inline BOOL QueryThreadCycleTime(HANDLE thread, ULONG64* cycles) {
 }
 
 inline HANDLE GetCurrentProcess() { return reinterpret_cast<HANDLE>(intptr_t(-1)); }
+// A build instrumented for profile-guided optimisation (-fprofile-generate) writes its counters
+// from an exit handler, which _exit never runs: write them here. The symbol is absent (null) in
+// ordinary builds.
+extern "C" int __llvm_profile_write_file(void) __attribute__((weak));
+inline void write_profile_counters() {
+  if (__llvm_profile_write_file) __llvm_profile_write_file();
+}
 // Ends the process at once, as ExitProcess / TerminateProcess (no static destructors).
-[[noreturn]] inline void ExitProcess(UINT code) { _exit(int(code)); }
+[[noreturn]] inline void ExitProcess(UINT code) {
+  write_profile_counters();
+  _exit(int(code));
+}
 inline BOOL TerminateProcess(HANDLE process, UINT code) {
   if (process != GetCurrentProcess()) std::abort();
+  write_profile_counters();
   _exit(int(code));
 }
 
