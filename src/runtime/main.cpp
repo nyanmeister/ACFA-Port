@@ -213,6 +213,7 @@ int main(int argc, char** argv) {
     c.pacing = d.pacing;
     c.grade = d.grade;
     c.grade_strength = d.grade_strength;
+    c.skip_intro = settings::game().skip_intro;
     c.fullscreen = d.mode == acfa::settings::Mode::Borderless;
     c.window_w = d.width;
     c.window_h = d.height;
@@ -243,6 +244,8 @@ int main(int argc, char** argv) {
       std::string v = next();
       c.fps = v == "display" ? 0 : v == "uncapped" ? acfa::settings::kFpsUncapped : std::max(30.0, std::atof(v.c_str()));
     }
+    else if (a == "--intro") c.skip_intro = false;       // this run plays the boot sequence
+    else if (a == "--skip-intro") c.skip_intro = true;
     else if (a == "--windowed") c.fullscreen = false, c.windowed = true;
     else if (a == "--fullscreen") c.fullscreen = true;
     else if (a == "--priority") c.priority = next();
@@ -413,8 +416,10 @@ int main(int argc, char** argv) {
       if (input_quit_requested()) stop("quit requested in the control file");
     }
   }).detach();
+  const bool have_window = !c.headless && gpu::window_handle();
   for (;;) {
-    if (!c.headless) gpu::window_pump();
+    // A window destroyed from outside cannot ask the game to exit and has nothing to present to.
+    if (!c.headless && !gpu::window_pump() && have_window) stop("the window is gone");
     std::this_thread::sleep_for(std::chrono::milliseconds(5));
     double el = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
     if (gpu::window_close_requested() && close_at < 0) {

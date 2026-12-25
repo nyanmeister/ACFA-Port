@@ -40,8 +40,15 @@ constexpr s32 PAD_ERR_INVALID_PARAMETER = s32(0x80121102), PAD_ERR_ALREADY_INITI
               PAD_ERR_UNINITIALIZED = s32(0x80121104), PAD_ERR_NO_DEVICE = s32(0x80121107);
 constexpr u32 kMaxPads = 127, kPorts = 4;
 
-// Digital1
-constexpr u16 SELECT = 0x1, L3 = 0x2, R3 = 0x4, START = 0x8, UP = 0x10, RIGHT = 0x20, DOWN = 0x40, LEFT = 0x80;
+// read_port shifts the controllers' extra buttons into the bindings' inputs in one step.
+static_assert((u32(pads::kExtraGuide) << bindings::kPadGuide) == (1u << bindings::kPadGuide));
+static_assert((u32(pads::kExtraPaddle1) << bindings::kPadGuide) == (1u << bindings::kPadPaddle1));
+static_assert((u32(pads::kExtraPaddle4) << bindings::kPadGuide) == (1u << bindings::kPadPaddle4));
+static_assert((u32(pads::kExtraTouchpad) << bindings::kPadGuide) == (1u << bindings::kPadTouchpad));
+static_assert((u32(pads::kExtraMisc6) << bindings::kPadGuide) == (1u << bindings::kPadMisc6));
+
+// Digital1 (its other bits, SELECT 0x1, L3 0x2, R3 0x4 and START 0x8, come from the bindings)
+constexpr u16 UP = 0x10, RIGHT = 0x20, DOWN = 0x40, LEFT = 0x80;
 // Digital2
 constexpr u16 L2 = 0x1, R2 = 0x2, L1 = 0x4, R1 = 0x8, TRIANGLE = 0x10, CIRCLE = 0x20, CROSS = 0x40, SQUARE = 0x80;
 
@@ -66,43 +73,50 @@ u8 axis(SHORT v) { return u8(std::clamp((int(v) + 32768) >> 8, 0, 255)); }
 PadState read_port(u32 port, bool deliver = false) {
   PadState s;
   XINPUT_STATE xs{};  // every controller in use, in XInput's layout, on port 0 (gamepads.h get_merged)
-  bool xin = port == 0 && !input_isolated() && pads::get_merged(&xs);
+  u32 extra = 0;      // and their buttons beyond that layout
+  bool xin = port == 0 && !input_isolated() && pads::get_merged(&xs, &extra);
+  bindings::PadIn in;  // the controllers' inputs for the [gamepad] bindings
   if (xin) {
-    s.connected = true;
     const auto& g = xs.Gamepad;
     WORD b = ui::pad_suppressed(port, g.wButtons);  // buttons still held from closing PC SETTINGS stay there
-    if (b & XINPUT_GAMEPAD_BACK) s.d1 |= SELECT;
-    if (b & XINPUT_GAMEPAD_LEFT_THUMB) s.d1 |= L3;
-    if (b & XINPUT_GAMEPAD_RIGHT_THUMB) s.d1 |= R3;
-    if (b & XINPUT_GAMEPAD_START) s.d1 |= START;
-    if (b & XINPUT_GAMEPAD_DPAD_UP) s.d1 |= UP;
-    if (b & XINPUT_GAMEPAD_DPAD_RIGHT) s.d1 |= RIGHT;
-    if (b & XINPUT_GAMEPAD_DPAD_DOWN) s.d1 |= DOWN;
-    if (b & XINPUT_GAMEPAD_DPAD_LEFT) s.d1 |= LEFT;
-    if (g.bLeftTrigger > 30) s.d2 |= L2;
-    if (g.bRightTrigger > 30) s.d2 |= R2;
-    if (b & XINPUT_GAMEPAD_LEFT_SHOULDER) s.d2 |= L1;
-    if (b & XINPUT_GAMEPAD_RIGHT_SHOULDER) s.d2 |= R1;
-    if (b & XINPUT_GAMEPAD_Y) s.d2 |= TRIANGLE;
-    if (b & XINPUT_GAMEPAD_B) s.d2 |= CIRCLE;
-    if (b & XINPUT_GAMEPAD_A) s.d2 |= CROSS;
-    if (b & XINPUT_GAMEPAD_X) s.d2 |= SQUARE;
-    s.lx = axis(g.sThumbLX);
-    s.ly = u8(255 - axis(g.sThumbLY));  // PS3 Y axis points down
-    s.rx = axis(g.sThumbRX);
-    s.ry = u8(255 - axis(g.sThumbRY));
-    s.press[10] = g.bLeftTrigger;
-    s.press[11] = g.bRightTrigger;
+    static const struct {
+      WORD xinput;
+      bindings::PadInput input;
+    } kButtons[] = {
+        {XINPUT_GAMEPAD_A, bindings::kPadA},
+        {XINPUT_GAMEPAD_B, bindings::kPadB},
+        {XINPUT_GAMEPAD_X, bindings::kPadX},
+        {XINPUT_GAMEPAD_Y, bindings::kPadY},
+        {XINPUT_GAMEPAD_LEFT_SHOULDER, bindings::kPadLB},
+        {XINPUT_GAMEPAD_RIGHT_SHOULDER, bindings::kPadRB},
+        {XINPUT_GAMEPAD_LEFT_THUMB, bindings::kPadLS},
+        {XINPUT_GAMEPAD_RIGHT_THUMB, bindings::kPadRS},
+        {XINPUT_GAMEPAD_BACK, bindings::kPadBack},
+        {XINPUT_GAMEPAD_START, bindings::kPadStart},
+        {XINPUT_GAMEPAD_DPAD_UP, bindings::kPadDpadUp},
+        {XINPUT_GAMEPAD_DPAD_DOWN, bindings::kPadDpadDown},
+        {XINPUT_GAMEPAD_DPAD_LEFT, bindings::kPadDpadLeft},
+        {XINPUT_GAMEPAD_DPAD_RIGHT, bindings::kPadDpadRight},
+    };
+    for (const auto& k : kButtons)
+      if (b & k.xinput) in.down |= 1u << k.input;
+    if (g.bLeftTrigger > 30) in.down |= 1u << bindings::kPadLT;  // a trigger counts as pressed past 30 of 255
+    if (g.bRightTrigger > 30) in.down |= 1u << bindings::kPadRT;
+    in.down |= extra << bindings::kPadGuide;  // gamepads.h Extra, in PadInput's order from Guide on
+    in.lt = g.bLeftTrigger;
+    in.rt = g.bRightTrigger;
+    in.lx = axis(g.sThumbLX);
+    in.ly = u8(255 - axis(g.sThumbLY));  // PS3 Y axis points down
+    in.rx = axis(g.sThumbRX);
+    in.ry = u8(255 - axis(g.sThumbRY));
     // A controller in use hides the menu cursor (a stick past a third of its travel, any button).
     auto away = [](SHORT v) { return std::abs(int(v)) > 11000; };
-    if (b || g.bLeftTrigger > 30 || g.bRightTrigger > 30 || away(g.sThumbLX) || away(g.sThumbLY) || away(g.sThumbRX) ||
-        away(g.sThumbRY))
-      game::note_pad_input();
+    if (in.down || away(g.sThumbLX) || away(g.sThumbLY) || away(g.sThumbRX) || away(g.sThumbRY)) game::note_pad_input();
   }
   if (port == 0) {
-    // Keyboard and mouse bindings (bindings.h; always available on port 0).
+    // Keyboard, mouse and controller bindings (bindings.h; the keyboard is always there on port 0).
     s.connected = true;
-    bindings::PadOut k = bindings::sample(deliver);
+    bindings::PadOut k = bindings::sample(deliver, xin ? &in : nullptr);
     s.d1 |= k.d1;
     s.d2 |= k.d2;
     game::menu_pad_bits(&s.d1, &s.d2);  // clicks, right clicks and the wheel in the game's menus

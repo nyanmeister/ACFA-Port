@@ -7,6 +7,7 @@
 
 #include <algorithm>
 #include <atomic>
+#include <chrono>
 #include <cmath>
 #include <condition_variable>
 #include <deque>
@@ -20,6 +21,7 @@
 #include "runtime/gpu/input_hooks.h"
 #include "runtime/gpu/menu_cursor.h"
 #include "runtime/input.h"
+#include "runtime/linux/x11_guard.h"
 #include "runtime/log.h"
 #include "runtime/settings.h"
 #include "runtime/sysdialog.h"
@@ -105,6 +107,9 @@ std::atomic<bool> g_fullscreen{false};
 bool g_user_released = false;
 bool g_focused = false;
 bool g_text_input = false;
+// When a key other than Ctrl and Q last went down in gameplay (window thread): the keyboard is
+// playing, so Ctrl+Q there is two of its controls pressed together, not the wish to quit.
+std::chrono::steady_clock::time_point g_play_key_at{};
 float g_pointer_x = -1, g_pointer_y = -1;
 float g_rest_x = 0, g_rest_y = 0;  // fractions of a count left from relative motion
 std::atomic<bool> g_want_capture_change{false}, g_want_capture{false}, g_want_cursor{false}, g_exclusive_left{false};
@@ -299,6 +304,20 @@ void on_key(const SDL_KeyboardEvent& e, bool dialog, bool overlay) {
     return;
   }
   if (!vk) return;
+  // Ctrl+Q ends the game as closing the window does. Not in a mission played on the keyboard and
+  // mouse (mouse look on, or another key pressed in the last 3 s): Ctrl and Q are controls there
+  // by default (left weapon switch, overed boost), and the pause menu is one key away.
+  const bool gameplay = game::input_context() == game::InputContext::Gameplay && !overlay;
+  if (vk == 'Q' && (e.mod & SDL_KMOD_CTRL) && !repeat) {
+    const bool keyboard_play = gameplay && (g_mouse_captured || std::chrono::steady_clock::now() - g_play_key_at < std::chrono::seconds(3));
+    if (!keyboard_play) {
+      LOG_I("input", "Ctrl+Q: quit requested");
+      if (dialog) sysdlg::abort();
+      g_close = true;
+      return;
+    }
+  }
+  if (gameplay && !repeat && vk != 'Q' && vk != VK_CONTROL) g_play_key_at = std::chrono::steady_clock::now();
   if (dialog) {
     sysdlg::on_key(vk, true, repeat);
     return;  // keys pressed in a system dialog never reach the game
@@ -454,6 +473,9 @@ void window_dpi_aware() {}  // SDL reports sizes in pixels (SDL_WINDOW_HIGH_PIXE
 
 bool window_create(const std::string& title, int w, int h, bool visible) {
   SDL_SetHint(SDL_HINT_APP_ID, "acfa");
+  // Controllers report while another window has the focus; gamepads_sdl.cpp decides whether the
+  // game listens then ([gamepad] background).
+  SDL_SetHint(SDL_HINT_JOYSTICK_ALLOW_BACKGROUND_EVENTS, "1");
   if (!SDL_Init(SDL_INIT_VIDEO | SDL_INIT_EVENTS | SDL_INIT_GAMEPAD)) {
     LOG_E("gpu", "SDL_Init failed: %s", SDL_GetError());
     return false;
@@ -467,6 +489,8 @@ bool window_create(const std::string& title, int w, int h, bool visible) {
   }
   g_alive = true;
   g_thread = std::this_thread::get_id();
+  if (auto xid = SDL_GetNumberProperty(SDL_GetWindowProperties(g_window), SDL_PROP_WINDOW_X11_WINDOW_NUMBER, 0))
+    x11::guard(static_cast<unsigned long>(xid));
   g_arrow = SDL_CreateSystemCursor(SDL_SYSTEM_CURSOR_DEFAULT);
   SDL_GetMouseState(&g_pointer_x, &g_pointer_y);  // where the pointer rests: no move yet
   set_client_size(w, h);
@@ -569,6 +593,7 @@ bool window_pump() {
   }
   ui::tick();
   sysdlg::tick();
+  if (x11::window_gone()) g_alive = false;
   return g_alive;
 }
 

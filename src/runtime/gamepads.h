@@ -29,7 +29,18 @@ void vibrate(int slot, WORD left, WORD right);
 // same controller (Steam Input's or DS4Windows' virtual pad beside the DualSense itself) moved the
 // menus twice, and a player's DualSense behind another device drove the menus but not the AC
 // (players' reports, 2026-11-13).
-bool get_merged(XINPUT_STATE* out);
+// `extra`: the merged controllers' buttons that XInput's layout has no place for (Extra bits).
+bool get_merged(XINPUT_STATE* out, u32* extra = nullptr);
+// Buttons beyond XInput's (SDL names them; the Windows readers report none). bindings.h's pad
+// inputs from Guide on follow this order.
+enum Extra : u32 {
+  kExtraGuide = 1u << 0,
+  kExtraMisc1 = 1u << 1,  // Share (Xbox Series), microphone (DualSense), Capture (Switch Pro)
+  // Back paddles, numbered as the Xbox Elite's: 1 upper right, 2 lower right, 3 upper left, 4 lower left
+  kExtraPaddle1 = 1u << 2, kExtraPaddle2 = 1u << 3, kExtraPaddle3 = 1u << 4, kExtraPaddle4 = 1u << 5,
+  kExtraTouchpad = 1u << 6,
+  kExtraMisc2 = 1u << 7, kExtraMisc3 = 1u << 8, kExtraMisc4 = 1u << 9, kExtraMisc5 = 1u << 10, kExtraMisc6 = 1u << 11,
+};
 // One controller's state added to a merged one (get_merged): its buttons, the stronger trigger
 // and the farther stick.
 void merge(XINPUT_STATE* merged, const XINPUT_STATE& one);

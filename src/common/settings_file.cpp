@@ -68,7 +68,68 @@ const char* const kGame =
     "# them (misspelled names that end their AI layers with a script error, Fragile's back weapon\n"
     "# taking the arm weapon's weight, ...). The opponents then do what their scripts were\n"
     "# written to do: some fight harder than on the console.\n"
-    "arena_ai_fixes = true\n";
+    "arena_ai_fixes = true\n"
+    "# Skip the intro: the save notice, the rating text, the publisher's and developer's logos and the\n"
+    "# opening and title movies pass by themselves, up to the title screen (false: as on the console)\n"
+    "skip_intro = true\n";
+
+const char* const kGamepadHead =
+    "[gamepad]\n"
+    "# Controller bindings: <control> = <input>[, <input>...], with the controls of [keyboard].\n"
+    "# Inputs, in the Xbox layout's names (PlayStation: A Cross, B Circle, X Square, Y Triangle, LB / RB\n"
+    "#   L1 / R1, LT / RT L2 / R2, LS / RS L3 / R3, Back Share or Create, Start Options):\n"
+    "#   A B X Y LB RB LT RT LS RS Back Start DpadUp DpadDown DpadLeft DpadRight Guide Touchpad\n"
+    "#   Paddle1 Paddle2 Paddle3 Paddle4 (back paddles: upper right, lower right, upper left, lower\n"
+    "#   left) Misc1 (Share on Xbox Series, microphone on DualSense) Misc2 Misc3 Misc4 Misc5 Misc6\n"
+    "# A button presses its control everywhere, menus included, as that button of the PS3's\n"
+    "# controller: what it does in a mission is the game's own KEY ASSIGN (ACSIS > OPTION). A trigger\n"
+    "# on l2 or r2 passes its travel on (the quick boost's half press). The key-only actions at the\n"
+    "# end work in missions and can go on any button, such as a back paddle.\n"
+    "# The controller's stick that moves (lstick) and the one that turns and looks (rstick): left,\n"
+    "# right or none\n"
+    "lstick = left\n"
+    "rstick = right\n"
+    "# Controllers drive the game while another window has the focus (false: only while the game's\n"
+    "# window has it)\n"
+    "background = true\n"
+    "# Controllers the game leaves alone: parts of their names as the log shows them (\"... connected\"),\n"
+    "# separated by commas; for a device that is not the controller you play with\n"
+    "ignore =\n";
+
+const char* const kGamepadDefaults =
+    "cross = A\n"
+    "circle = B\n"
+    "square = X\n"
+    "triangle = Y\n"
+    "l1 = LB\n"
+    "r1 = RB\n"
+    "l2 = LT\n"
+    "r2 = RT\n"
+    "l3 = LS\n"
+    "r3 = RS\n"
+    "start = Start\n"
+    "select = Back, Touchpad\n"
+    "up = DpadUp\n"
+    "down = DpadDown\n"
+    "left = DpadLeft\n"
+    "right = DpadRight\n"
+    "# Buttons as stick directions (full deflection), for controllers without a second stick\n"
+    "lstick_up =\n"
+    "lstick_down =\n"
+    "lstick_left =\n"
+    "lstick_right =\n"
+    "rstick_up =\n"
+    "rstick_down =\n"
+    "rstick_left =\n"
+    "rstick_right =\n"
+    "# Key-only actions (see [keyboard])\n"
+    "quick_turn_left =\n"
+    "quick_turn_right =\n"
+    "two_stage_turn_left =\n"
+    "two_stage_turn_right =\n"
+    "two_stage_boost =\n"
+    "half_boost =\n"
+    "assault_armor =\n";
 
 const char* const kKeyboardHead =
     "[keyboard]\n"
@@ -164,6 +225,7 @@ std::filesystem::path file_in(const std::filesystem::path& data_dir) { return da
 
 const char* default_keyboard_text() { return kKeyboardDefaults; }
 const char* default_menu_text() { return kMenuDefaults; }
+const char* default_gamepad_text() { return kGamepadDefaults; }
 
 Ini load_or_create(const std::filesystem::path& file, std::vector<std::string>* notes) {
   auto note = [&](const std::string& s) {
@@ -195,7 +257,7 @@ Ini load_or_create(const std::filesystem::path& file, std::vector<std::string>* 
       }
     }
     Ini fresh = Ini::parse(std::string(kHead) + "\n" + kDisplay + "\n" + kMouse + "\n" + kKeyboardHead + keyboard + "\n" + kMenuHead +
-                           kMenuDefaults + "\n" + kGame);
+                           kMenuDefaults + "\n" + kGamepadHead + kGamepadDefaults + "\n" + kGame);
     for (const auto& [k, v] : mouse) fresh.set("mouse", k, v);
     if (old_layout) {
       if (auto v = ini.get("", "fps")) fresh.set("display", "fps", *v);
@@ -284,7 +346,14 @@ Ini load_or_create(const std::filesystem::path& file, std::vector<std::string>* 
       changed = true;
     };
     if (!ini.has_section("menu")) append(std::string(kMenuHead) + kMenuDefaults);
+    if (!ini.has_section("gamepad")) append(std::string(kGamepadHead) + kGamepadDefaults);
     if (!ini.has_section("game")) append(kGame);
+    // Keys added to [game] since the file was written, with their defaults.
+    for (const auto& [k, v] : Ini::parse(kGame).entries("game")) {
+      if (ini.get("game", k)) continue;
+      ini.set("game", k, v);
+      changed = true;
+    }
   }
   if (changed) {
     try {
@@ -369,9 +438,13 @@ const std::vector<Size>& window_sizes() {
 Game read_game(const Ini& ini) {
   Game g;
   g.arena_ai_fixes = truthy(ini.get_or("game", "arena_ai_fixes", g.arena_ai_fixes ? "true" : "false"));
+  g.skip_intro = truthy(ini.get_or("game", "skip_intro", g.skip_intro ? "true" : "false"));
   return g;
 }
 
-void write_game(Ini& ini, const Game& g) { ini.set("game", "arena_ai_fixes", g.arena_ai_fixes ? "true" : "false"); }
+void write_game(Ini& ini, const Game& g) {
+  ini.set("game", "arena_ai_fixes", g.arena_ai_fixes ? "true" : "false");
+  ini.set("game", "skip_intro", g.skip_intro ? "true" : "false");
+}
 
 }  // namespace acfa::settings

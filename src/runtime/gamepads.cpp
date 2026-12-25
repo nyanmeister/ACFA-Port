@@ -385,7 +385,8 @@ void vibrate(int slot, WORD left, WORD right) {
   g_xset(DWORD(g_snap[size_t(slot)].xindex), &v);
 }
 
-bool get_merged(XINPUT_STATE* out) {
+bool get_merged(XINPUT_STATE* out, u32* extra) {
+  if (extra) *extra = 0;
   load_xinput();
   start_watcher();
   std::lock_guard lk(g_mu);

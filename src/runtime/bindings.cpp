@@ -15,6 +15,7 @@
 
 #include "common/ini.h"
 #include "common/settings_file.h"
+#include "runtime/config.h"
 #include "runtime/game/key_assign.h"
 #include "runtime/game/menu_mouse.h"
 #include "runtime/input.h"
@@ -122,9 +123,21 @@ const KeyName kKeys[] = {
     {"WheelUp", kWheelUp},      {"WheelDown", kWheelDown},
 };
 
+// Controller inputs as in the file, in PadInput's order.
+const char* const kPadNames[kPadInputCount] = {
+    "A", "B", "X", "Y", "LB", "RB", "LT", "RT", "LS", "RS", "Back", "Start", "DpadUp", "DpadDown",
+    "DpadLeft", "DpadRight", "Guide", "Misc1", "Paddle1", "Paddle2", "Paddle3", "Paddle4", "Touchpad", "Misc2",
+    "Misc3", "Misc4", "Misc5", "Misc6",
+};
+// [gamepad] entries that are not controls.
+const char* const kPadSettings[] = {"lstick", "rstick", "background", "ignore"};
+
 std::mutex g_mu;  // bindings change on the window thread (PC SETTINGS) while pads are read
 std::vector<u32> g_bind[kControlCount];
 std::vector<u32> g_menu[kControlCount];  // [menu]: in the game's menus first
+std::vector<u32> g_pad[kControlCount];   // [gamepad]: the controller's buttons
+// The controller's stick that drives the game's left / right stick: 0 its left, 1 its right, -1 none.
+std::atomic<int> g_lstick_from{0}, g_rstick_from{1};
 std::atomic<double> g_sensitivity_x{1.0}, g_sensitivity_y{1.0};
 std::atomic<bool> g_invert_x{false}, g_invert_y{false};
 std::atomic<MouseMode> g_mouse_mode{MouseMode::Stick};
@@ -166,42 +179,79 @@ bool equal_ci(const std::string& a, const char* b) {
   return true;
 }
 
-std::vector<u32> parse_list(const std::string& value, const char* control) {
+// A control's inputs: keys and mouse inputs, or (`pad`) a controller's.
+std::vector<u32> parse_list(const std::string& value, const char* section, const char* control, bool pad) {
   std::vector<u32> out;
   std::istringstream items(value);
   for (std::string item; std::getline(items, item, ',');) {
     item = trim(item);
     if (item.empty()) continue;
-    u32 code = key_code(item);
-    if (!code) LOG_W("input", "settings [keyboard] %s: unknown input '%s'", control, item.c_str());
-    else if (!bindable(code)) LOG_W("input", "settings [keyboard] %s: '%s' is reserved by the window", control, item.c_str());
+    u32 code = pad ? pad_code(item) : key_code(item);
+    if (!code) LOG_W("input", "settings [%s] %s: unknown input '%s'", section, control, item.c_str());
+    else if (!bindable(code)) LOG_W("input", "settings [%s] %s: '%s' is reserved by the window", section, control, item.c_str());
     else if (std::find(out.begin(), out.end(), code) == out.end()) out.push_back(code);
   }
   return out;
 }
 
 void parse_section(const acfa::Ini& ini, const char* section, std::vector<u32>* bind) {
+  const bool pad = bind == g_pad;
   std::lock_guard lk(g_mu);
   for (size_t c = 0; c < kControlCount; ++c) bind[c].clear();
   for (const auto& [name, value] : ini.entries(section)) {
     size_t c = 0;
     while (c < kControlCount && !equal_ci(name, kControls[c].name)) ++c;
     if (c == kControlCount) {
-      LOG_W("input", "settings [%s]: unknown pad control '%s'", section, name.c_str());
+      const bool setting = pad && std::any_of(std::begin(kPadSettings), std::end(kPadSettings), [&](const char* s) { return equal_ci(name, s); });
+      if (!setting) LOG_W("input", "settings [%s]: unknown pad control '%s'", section, name.c_str());
       continue;
     }
-    bind[c] = parse_list(value, kControls[c].name);
+    bind[c] = parse_list(value, section, kControls[c].name, pad);
   }
 }
 void parse_keyboard(const acfa::Ini& ini) {
   parse_section(ini, "keyboard", g_bind);
   parse_section(ini, "menu", g_menu);
 }
+// [gamepad]: the buttons' controls, the sticks, whether the controllers count in the background.
+void parse_gamepad(const acfa::Ini& ini) {
+  if (ini.has_section("gamepad")) parse_section(ini, "gamepad", g_pad);
+  else reset_defaults(Layer::Pad);
+  auto stick = [&](const char* key, int fallback) {
+    auto v = ini.get("gamepad", key);
+    if (!v) return fallback;
+    std::string s = trim(*v);
+    if (equal_ci(s, "left")) return 0;
+    if (equal_ci(s, "right")) return 1;
+    if (equal_ci(s, "none") || s.empty()) return -1;
+    LOG_W("input", "settings [gamepad] %s '%s' ignored (use left, right or none)", key, v->c_str());
+    return fallback;
+  };
+  g_lstick_from = stick("lstick", 0);
+  g_rstick_from = stick("rstick", 1);
+  cfg().pad_ignore.clear();
+  std::istringstream ignored(ini.get_or("gamepad", "ignore", ""));
+  for (std::string item; std::getline(ignored, item, ',');) {
+    item = trim(item);
+    for (char& ch : item) ch = char(std::tolower(u8(ch)));
+    if (!item.empty()) cfg().pad_ignore.push_back(item);
+  }
+  if (auto v = ini.get("gamepad", "background")) {
+    std::string s = trim(*v);
+    cfg().pad_background = !(equal_ci(s, "false") || s == "0" || equal_ci(s, "off") || equal_ci(s, "no"));
+  }
+}
 
 }  // namespace
 
 size_t control_count() { return kControlCount; }
 const char* control_name(size_t c) { return c < kControlCount ? kControls[c].name : ""; }
+
+u32 pad_code(const std::string& n) {
+  for (u32 i = 0; i < kPadInputCount; ++i)
+    if (equal_ci(n, kPadNames[i])) return kPad + i;
+  return 0;
+}
 
 u32 key_code(const std::string& n) {
   for (const KeyName& k : kKeys)
@@ -216,6 +266,7 @@ u32 key_code(const std::string& n) {
 }
 
 std::string input_name(u32 code) {
+  if (code >= kPad) return code - kPad < kPadInputCount ? kPadNames[code - kPad] : "";
   for (const KeyName& k : kKeys)
     if (k.code == code) return k.name;
   if ((code >= 'A' && code <= 'Z') || (code >= '0' && code <= '9')) return std::string(1, char(code));
@@ -228,6 +279,7 @@ bool bindable(u32 code) { return code != VK_F1 && code != VK_F11 && !input_name(
 
 void load(const acfa::Ini& ini) {
   parse_keyboard(ini);
+  parse_gamepad(ini);
   MouseSettings m;
   auto sens = [&](const char* key, double* out) {
     if (auto v = ini.get("mouse", key)) {
@@ -255,6 +307,15 @@ void load(const acfa::Ini& ini) {
   LOG_I("input", "keyboard/mouse: %zu of %zu controls bound; mouse as the %s, sensitivity %.3f x, %.3f y%s%s", bound, kControlCount,
         m.mode == MouseMode::Camera ? "camera" : "right stick", m.sensitivity_x, m.sensitivity_y, m.invert_x ? ", X inverted" : "",
         m.invert_y ? ", Y inverted" : "");
+  {
+    std::lock_guard lk(g_mu);
+    bound = 0;
+    for (const auto& b : g_pad) bound += !b.empty();
+  }
+  auto stick_name = [](int from) { return from == 0 ? "left" : from == 1 ? "right" : "no"; };
+  LOG_I("input", "controller: %zu of %zu controls bound; its %s stick moves, its %s stick turns and looks; %s", bound, kControlCount,
+        stick_name(g_lstick_from), stick_name(g_rstick_from),
+        cfg().pad_background ? "listened to in the background too" : "ignored while another window has the focus");
 }
 
 const char* mouse_mode_name(MouseMode m) { return m == MouseMode::Camera ? "camera" : "stick"; }
@@ -277,36 +338,45 @@ void store(acfa::Ini& ini) {
   ini.set("mouse", "mode", mouse_mode_name(g_mouse_mode.load()));
 }
 
+static std::vector<u32>* layer(Layer l) { return l == Layer::Menu ? g_menu : l == Layer::Pad ? g_pad : g_bind; }
+
 std::vector<u32> get(size_t c, Layer l) {
   std::lock_guard lk(g_mu);
-  return c < kControlCount ? (l == Layer::Menu ? g_menu : g_bind)[c] : std::vector<u32>{};
+  return c < kControlCount ? layer(l)[c] : std::vector<u32>{};
 }
 
 void set(size_t c, const std::vector<u32>& codes, Layer l) {
   if (c >= kControlCount) return;
   std::lock_guard lk(g_mu);
-  (l == Layer::Menu ? g_menu : g_bind)[c] = codes;
+  layer(l)[c] = codes;
 }
 
 void reset_defaults(Layer l) {
-  if (l == Layer::Menu)
+  if (l == Layer::Pad)
+    parse_section(acfa::Ini::parse(std::string("[gamepad]\n") + acfa::settings::default_gamepad_text()), "gamepad", g_pad);
+  else if (l == Layer::Menu)
     parse_section(acfa::Ini::parse(std::string("[menu]\n") + acfa::settings::default_menu_text()), "menu", g_menu);
   else
     parse_section(acfa::Ini::parse(std::string("[keyboard]\n") + acfa::settings::default_keyboard_text()), "keyboard", g_bind);
 }
 
-PadOut sample(bool deliver) {
+PadOut sample(bool deliver, const PadIn* pad) {
   PadOut o;
-  if (!input_has_focus()) return o;
+  // The keyboard and mouse count while the window has the focus; whether the controllers do
+  // without it is the caller's matter (gamepads.h).
+  const bool focus = input_has_focus();
+  if (!focus && !pad) return o;
   auto now = std::chrono::steady_clock::now();
-  if (s32 w = input_mouse_wheel_take()) {  // one notch: a press of 0.1 s
+  if (s32 w = focus ? input_mouse_wheel_take() : 0) {  // one notch: a press of 0.1 s
     (w > 0 ? g_wheel_up_until : g_wheel_down_until) = now + std::chrono::milliseconds(100);
   }
   // Presses since the game's last data count as down once, however short (a tap between two reads).
   std::array<bool, 256> tap{};
   u32 mouse_tap = 0;
-  if (deliver) input_taps_take(&tap, &mouse_tap);
+  if (deliver && focus) input_taps_take(&tap, &mouse_tap);
   auto down = [&](u32 code) {
+    if (code >= kPad) return pad && ((pad->down >> (code - kPad)) & 1) != 0;
+    if (!focus) return false;
     if (code < kMouse) return input_key_down(code) || tap[code];
     if (code < kWheelUp) return input_mouse_button(int(code - kMouse)) || ((mouse_tap >> (code - kMouse)) & 1) != 0;
     return now < (code == kWheelUp ? g_wheel_up_until : g_wheel_down_until);
@@ -378,11 +448,27 @@ PadOut sample(bool deliver) {
     if (k.kind == Kind::D2 && (k.bit == CROSS || k.bit == CIRCLE))
       for (u32 code : g_menu[c])
         if (down(code) && press_of(code).start) o.d1 |= START;
-    if (!on) continue;
-    PadElem e = mission && k.slot >= 0 ? action(u32(k.slot)) : PadElem{true, k.kind, k.bit, k.axis, k.positive};
-    apply(e);
-    r2_full = r2_full || (e.valid && e.kind == Kind::D2 && e.bit == R2);
-    l2_full = l2_full || (e.valid && e.kind == Kind::D2 && e.bit == L2);
+    if (on) {
+      PadElem e = mission && k.slot >= 0 ? action(u32(k.slot)) : PadElem{true, k.kind, k.bit, k.axis, k.positive};
+      apply(e);
+      r2_full = r2_full || (e.valid && e.kind == Kind::D2 && e.bit == R2);
+      l2_full = l2_full || (e.valid && e.kind == Kind::D2 && e.bit == L2);
+    }
+    // The controller's buttons: the control itself, in any context. A trigger on L2 or R2 hands
+    // over its travel (the quick boost's half press), which presses the button past its threshold.
+    const bool is_l2 = k.kind == Kind::D2 && k.bit == L2, is_r2 = k.kind == Kind::D2 && k.bit == R2;
+    for (u32 code : g_pad[c]) {
+      const bool trigger = code == kPad + kPadLT || code == kPad + kPadRT;
+      if ((is_l2 || is_r2) && trigger) {
+        const int travel = code == kPad + kPadLT ? pad ? pad->lt : 0 : pad ? pad->rt : 0;
+        if (travel > 0) (is_l2 ? o.l2p : o.r2p) = std::max(is_l2 ? o.l2p : o.r2p, travel);
+        continue;
+      }
+      if (!down(code)) continue;
+      apply({true, k.kind, k.bit, k.axis, k.positive});
+      l2_full = l2_full || is_l2;
+      r2_full = r2_full || is_r2;
+    }
   }
   // Key sequences, in missions only.
   const double t = now_s();
@@ -393,8 +479,9 @@ PadOut sample(bool deliver) {
     if (k.kind != Kind::Macro) continue;
     MacroState& m = g_macro[k.slot];
     bool held = false;
-    for (u32 code : g_bind[c])
-      if (down(code) && context_of(code) == game::InputContext::Gameplay) held = true;
+    for (const auto* list : {&g_bind[c], &g_pad[c]})
+      for (u32 code : *list)
+        if (down(code) && context_of(code) == game::InputContext::Gameplay) held = true;
     if (deliver) {
       if (held && !m.down && m.t0 < 0) m.t0 = t;  // a new press starts the sequence
       m.down = held;
@@ -438,7 +525,16 @@ PadOut sample(bool deliver) {
     if (qb_r2) o.r2p = r2_full ? 255 : std::max(o.r2p, p);
     else if (qb_l2) o.l2p = l2_full ? 255 : std::max(o.l2p, p);
   }
+  if (l2_full) o.l2p = 255;  // a button on L2 / R2 presses it fully, whatever a trigger's travel says
+  if (r2_full) o.r2p = 255;
   o.lstick_rest = lstick_rest;
+  // The controller's sticks; a key or button on an axis overrides them there.
+  if (pad) {
+    const int from[2] = {g_lstick_from.load(std::memory_order_relaxed), g_rstick_from.load(std::memory_order_relaxed)};
+    const u8 sticks[2][2] = {{pad->lx, pad->ly}, {pad->rx, pad->ry}};
+    if (from[0] >= 0) o.lx = sticks[from[0]][0], o.ly = sticks[from[0]][1];
+    if (from[1] >= 0) o.rx = sticks[from[1]][0], o.ry = sticks[from[1]][1];
+  }
   int* axes[4] = {&o.lx, &o.ly, &o.rx, &o.ry};
   for (int a = 0; a < 4; ++a)
     if (neg[a] || pos[a]) *axes[a] = neg[a] && pos[a] ? 128 : neg[a] ? 0 : 255;

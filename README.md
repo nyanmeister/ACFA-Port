@@ -71,7 +71,9 @@ Controllers work like the PS3 pad and can be connected at any time:
 - **PlayStation** (DUALSHOCK 4, DualSense, DualSense Edge; USB or Bluetooth): Options = START; Share / Create or the touchpad click = SELECT. No extra program needed. No vibration yet.
 - **Xbox and other XInput controllers:** A = Cross, B = Circle, X = Square, Y = Triangle, LB / RB = L1 / R1, LT / RT = L2 / R2, Menu = START, View = SELECT, stick clicks = L3 / R3.
 
-All connected controllers play together as one pad, so a second device for the same controller (for example Steam Input's or DS4Windows' virtual controller beside the DualSense itself) does no harm. A controller's buttons are set in the game's own options (ACSIS > OPTION > CONTROL OPTIONS); PC SETTINGS changes the keyboard and mouse.
+All connected controllers play together as one pad, so a second device for the same controller (for example Steam Input's or DS4Windows' virtual controller beside the DualSense itself) does no harm. What a button does in a mission is set in the game's own options (ACSIS > OPTION > CONTROL OPTIONS); PC SETTINGS changes the keyboard and mouse.
+
+On Linux the `[gamepad]` section of `settings.ini` says which button of your controller is which PS3 button, so buttons can be swapped or moved. It also takes buttons the PS3 pad lacks (back paddles, Guide, Share) and puts the key-only actions on a button: quick turns, 2-stage quick turn and quick boost, quick boost half press, assault armor. `lstick` and `rstick` choose the stick that moves and the stick that looks; `ignore` names controllers the game should leave alone. Controllers keep working while another window has the focus (PC SETTINGS > GAME > BACKGROUND CONTROLLER, on by default).
 
 # Mouse and keyboard support
 
@@ -92,6 +94,7 @@ Keyboard and mouse in missions (defaults). The keys keep these actions under eve
 | SELECT / D-pad | Enter / arrow keys |
 | Release the mouse | F1 |
 | Fullscreen | F11 or Alt+Enter |
+| Quit (Linux) | Ctrl+Q; in a mission played with keyboard and mouse, pause first |
 
 The mouse works like a precise right stick (**MOUSE MODE: STICK**, the default): your AC turns exactly as far as you move it, as fast as it can turn. A fast sideways flick with quick boost does a quick turn. **MOUSE MODE: CAMERA** moves only the camera, freely; the AC turns after it at its own speed, and aims and moves as in the game. Both modes use raw input, with no mouse acceleration.
 
@@ -109,6 +112,7 @@ All keys can be changed in game under **SYSTEM > PC SETTINGS**, which also shows
 - Display mode, resolution, render scale (50–200 %) and frame rate (30, 60, 120, 144, your display's rate or uncapped) are set in the launcher or in game under **SYSTEM > PC SETTINGS**. Game speed is the same at every frame rate.
 - The launcher has presets for modest PCs and handhelds under **More...**.
 - **Colour grade** (`grade` in `settings.ini` under `[display]`, or `--grade` for one run): `off` (the game's own colours), `horizon`, `ember` or `clarity`; `grade_strength` from 0 to 100. It changes the finished picture only and leaves the cyan interface as it is.
+- **SKIP INTRO** (PC SETTINGS > GAME, on by default; `--intro` plays it for one run) starts the game at the title screen, without the save notice, the logos and the opening movie. The opening movie still plays if you wait a minute at the title screen.
 - **ORDER MATCH AI FIXES** (PC SETTINGS > GAME, on by default) corrects slips in some ORDER MATCH opponents' AI scripts. They then fight as their scripts were written, and some are harder than on the PS3. Turn it OFF to play them as on the PS3.
 - Settings and saves are in `Saved Games\ARMORED CORE for Answer`. **More...** in the launcher backs up and restores saves. Saves don't work on a PS3.
 - PS3 saves work once you have decrypted them. Copy each save folder (named 'BLUS30187...') into the savedata folder above.

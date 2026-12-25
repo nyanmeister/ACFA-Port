@@ -1,5 +1,24 @@
 # Changelog
 
+## 0.7.6-linux.2 (2026-12-25)
+
+Changes on the Linux branch, on top of 0.7.6.
+
+- **A window closed from outside no longer crashes the game.** When another program destroyed
+  the game's window, X11 reported an error, Xlib ended the process through `exit()`, and the
+  game's threads crashed while it shut down. X11 errors are now logged, and a lost window ends
+  the run in order.
+- **Ctrl+Q quits.** In a mission played with keyboard and mouse the two keys are controls, so
+  pause first there.
+- **SKIP INTRO** (PC SETTINGS > GAME, on by default): the game starts at the title screen.
+  `--intro` plays the save notice, the logos and the opening movie for one run.
+- **Controller bindings:** the new `[gamepad]` section of `settings.ini` maps each controller
+  button to a PS3 button or to one of the key-only actions, including buttons the PS3 pad lacks
+  (back paddles, Guide, Share). `lstick` / `rstick` choose the sticks; `ignore` leaves a named
+  controller alone.
+- **BACKGROUND CONTROLLER** (PC SETTINGS > GAME, on by default): controllers drive the game
+  while another window has the focus.
+
 ## 0.7.6 (2026-11-14)
 
 Fixes from player reports, ARMORED CORE 4 imports and a mods folder.

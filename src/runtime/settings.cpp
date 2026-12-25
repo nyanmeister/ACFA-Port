@@ -44,7 +44,8 @@ void init(const std::string& file, std::vector<std::string>* notes) {
   if (g_display.mode != Mode::Windowed) g_last_full = g_display.mode;
   g_game = acfa::settings::read_game(ini);
   bindings::load(ini);
-  LOG_I("settings", "ORDER MATCH AI fixes %s", g_game.arena_ai_fixes ? "on" : "off (scripts as on the console)");
+  LOG_I("settings", "ORDER MATCH AI fixes %s; skip intro %s", g_game.arena_ai_fixes ? "on" : "off (scripts as on the console)",
+        g_game.skip_intro ? "on" : "off");
 }
 
 void use_safe_display() {
@@ -66,12 +67,25 @@ acfa::settings::Game game() {
 }
 
 void set_game(const acfa::settings::Game& g) {
+  acfa::settings::Game was;
   {
     std::lock_guard lk(g_mu);
+    was = g_game;
     g_game = g;
     update_file([&](acfa::Ini& ini) { acfa::settings::write_game(ini, g); });
   }
-  LOG_I("settings", "ORDER MATCH AI fixes %s (from the next match on)", g.arena_ai_fixes ? "on" : "off");
+  if (g.arena_ai_fixes != was.arena_ai_fixes)
+    LOG_I("settings", "ORDER MATCH AI fixes %s (from the next match on)", g.arena_ai_fixes ? "on" : "off");
+  if (g.skip_intro != was.skip_intro) LOG_I("settings", "skip intro %s (from the next start on)", g.skip_intro ? "on" : "off");
+}
+
+void set_pad_background(bool on) {
+  cfg().pad_background = on;
+  {
+    std::lock_guard lk(g_mu);
+    update_file([&](acfa::Ini& ini) { ini.set("gamepad", "background", on ? "true" : "false"); });
+  }
+  LOG_I("settings", "controllers in the background %s", on ? "on" : "off");
 }
 
 void set_fps(double fps) {

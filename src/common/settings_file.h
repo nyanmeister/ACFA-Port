@@ -21,6 +21,7 @@ Ini load_or_create(const std::filesystem::path& file, std::vector<std::string>* 
 // The default [keyboard] lines (the game's SIMPLE layout), shared with the runtime's bindings.
 const char* default_keyboard_text();
 const char* default_menu_text();  // [menu]: keys in the game's menus
+const char* default_gamepad_text();  // [gamepad]: the controller's buttons (each on its own control)
 
 enum class Mode { Windowed, Fullscreen, Borderless };
 const char* mode_name(Mode m);  // as in the file: windowed, fullscreen, borderless
@@ -67,6 +68,10 @@ struct Game {
   // The ORDER MATCH AI scripts' slips corrected when they are loaded (runtime game/script_fixes.h);
   // on by default (user decision 2026-10-24).
   bool arena_ai_fixes = true;
+  // The boot sequence (the save notice, the rating text, the two logos, the opening and title
+  // movies) passes without the player, up to the title screen (runtime game/intro_skip.h); on by
+  // default (asked 2026-12-25).
+  bool skip_intro = true;
 };
 Game read_game(const Ini& ini);
 void write_game(Ini& ini, const Game& g);

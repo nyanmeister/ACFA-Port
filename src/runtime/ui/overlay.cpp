@@ -42,7 +42,7 @@ using Clock = std::chrono::steady_clock;
 // ---------------------------------------------------------------------------------------------
 // Model: two pages of rows, rebuilt from the live settings after every change.
 enum class Kind { Choice, Slider, Binding, Buttons };
-enum Id { kFps, kMode, kMonitor, kWindow, kFsResolution, kFsRefresh, kRenderScale, kMouseMode, kSensitivityX, kSensitivityY, kInvertX, kInvertY, kArenaFixes, kBind, kButtons };
+enum Id { kFps, kMode, kMonitor, kWindow, kFsResolution, kFsRefresh, kRenderScale, kMouseMode, kSensitivityX, kSensitivityY, kInvertX, kInvertY, kArenaFixes, kSkipIntro, kPadBackground, kBind, kButtons };
 
 struct Row {
   Kind kind = Kind::Choice;
@@ -316,6 +316,24 @@ std::vector<Row> build_rows(int page) {
     af.index = settings::game().arena_ai_fixes ? 1 : 0;
     af.help = "Correct slips in some ORDER MATCH opponents' AI scripts; OFF: as on the PS3 (from the next match on)";
     rows.push_back(af);
+    Row si;
+    si.kind = Kind::Choice;
+    si.id = kSkipIntro;
+    si.label = "SKIP INTRO";
+    si.options = {"OFF", "ON"};
+    si.index = settings::game().skip_intro ? 1 : 0;
+    si.help = "Start at the title screen: no save notice, logos or opening movie (from the next start on)";
+    rows.push_back(si);
+#ifndef _WIN32  // the Windows controller readers do not look at the focus
+    Row pb;
+    pb.kind = Kind::Choice;
+    pb.id = kPadBackground;
+    pb.label = "BACKGROUND CONTROLLER";
+    pb.options = {"OFF", "ON"};
+    pb.index = cfg().pad_background ? 1 : 0;
+    pb.help = "Controllers drive the game while another window has the focus";
+    rows.push_back(pb);
+#endif
   } else {
     bindings::MouseSettings ms = bindings::mouse();
     if (page == 1) {  // the mouse as the right stick (the default) or moving the camera
@@ -562,12 +580,16 @@ void apply_choice(Row& r, int index) {
       settings::save_bindings();
       break;
     }
-    case kArenaFixes: {
+    case kArenaFixes:
+    case kSkipIntro: {
       acfa::settings::Game g = settings::game();
-      g.arena_ai_fixes = index == 1;
+      (r.id == kSkipIntro ? g.skip_intro : g.arena_ai_fixes) = index == 1;
       settings::set_game(g);
       break;
     }
+    case kPadBackground:
+      settings::set_pad_background(index == 1);
+      break;
     default:
       break;
   }

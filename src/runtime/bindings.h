@@ -1,5 +1,5 @@
-// Keyboard and mouse bindings onto the emulated pad (port 0), kept in the [keyboard], [menu] and
-// [mouse] sections of the shared settings file (common/settings_file.h; defaults: the game's
+// Keyboard, mouse and controller bindings onto the emulated pad (port 0), kept in the [keyboard],
+// [menu], [mouse] and [gamepad] sections of the shared settings file (common/settings_file.h; defaults: the game's
 // SIMPLE key scheme: WASD move, mouse look, left / right click left / right arm weapon, Space boost,
 // Shift quick boost, Q overed boost, Escape pause, Z / X quick turns). In missions a button's keys
 // do that button's SIMPLE / REGULAR-A action and press the button the game's control type gives
@@ -7,6 +7,12 @@
 // half press, assault armor). In the game's menus the [menu] keys come first (Enter choose, Escape
 // back; game/menu_mouse.h decides where the input goes). The PC SETTINGS screen changes them while
 // the game runs.
+//
+// A controller's buttons ([gamepad]) press the pad controls they are bound to, everywhere and as
+// the buttons themselves: the game's own KEY ASSIGN decides what a button does in a mission, as
+// with a controller on the console. They can also run the key-only sequences, and buttons the
+// PS3's controller does not have (back paddles, Guide, ...) can be bound like any other. The
+// sticks and the triggers' travel pass through.
 #pragma once
 #include <string>
 #include <vector>
@@ -39,8 +45,24 @@ struct MouseSettings {
   MouseMode mode = MouseMode::Stick;
 };
 
-// Input codes: Windows virtual-key codes 1-255, mouse buttons kMouse + 0..4, wheel up/down.
-constexpr u32 kMouse = 0x100, kWheelUp = 0x200, kWheelDown = 0x201;
+// Input codes: Windows virtual-key codes 1-255, mouse buttons kMouse + 0..4, wheel up/down,
+// controller inputs kPad + PadInput.
+constexpr u32 kMouse = 0x100, kWheelUp = 0x200, kWheelDown = 0x201, kPad = 0x300;
+// A controller's inputs in XInput's names. From Guide on the order is gamepads.h's Extra bits.
+enum PadInput : u32 {
+  kPadA, kPadB, kPadX, kPadY, kPadLB, kPadRB, kPadLT, kPadRT, kPadLS, kPadRS, kPadBack, kPadStart,
+  kPadDpadUp, kPadDpadDown, kPadDpadLeft, kPadDpadRight,
+  kPadGuide, kPadMisc1, kPadPaddle1, kPadPaddle2, kPadPaddle3, kPadPaddle4, kPadTouchpad,
+  kPadMisc2, kPadMisc3, kPadMisc4, kPadMisc5, kPadMisc6, kPadInputCount
+};
+// The controllers' state for sample(): bit i set while PadInput i is down (a trigger: past the
+// travel the game counts as pressed), the triggers' travel, the sticks as cellPad has them (128
+// centre, Y down).
+struct PadIn {
+  u32 down = 0;
+  u8 lt = 0, rt = 0;
+  u8 lx = 128, ly = 128, rx = 128, ry = 128;
+};
 
 // The pad controls the keyboard and mouse can drive, in settings-file order.
 size_t control_count();
@@ -48,20 +70,22 @@ const char* control_name(size_t c);  // as in the settings file: "cross", "lstic
 
 void load(const acfa::Ini& ini);  // [keyboard] and [mouse]; logs what it read
 void store(acfa::Ini& ini);       // the current bindings and mouse settings
-// The two layers: gameplay ([keyboard]) and the game's menus ([menu]).
-enum class Layer { Game, Menu };
+// The layers: gameplay ([keyboard]), the game's menus ([menu]), the controller ([gamepad]).
+enum class Layer { Game, Menu, Pad };
 std::vector<u32> get(size_t c, Layer l = Layer::Game);
 void set(size_t c, const std::vector<u32>& codes, Layer l = Layer::Game);
 void reset_defaults(Layer l);     // that layer's bindings (mouse settings stay)
 
-u32 key_code(const std::string& name);  // input name as in the file -> code (0 if unknown)
+u32 key_code(const std::string& name);  // keyboard or mouse input name as in the file -> code (0 if unknown)
+u32 pad_code(const std::string& name);  // controller input name ("A", "Paddle1", ...) -> code (0 if unknown)
 std::string input_name(u32 code);       // code -> the name used in the file ("" if unknown)
 // Keys the window keeps for itself (F1 PC settings, F11 fullscreen) cannot be bound.
 bool bindable(u32 code);
 
-// Current keys / mouse buttons / wheel. `deliver`: this state goes to the game (cellPadGetData):
-// presses since the previous delivery count as down even if already released (input_taps_take).
-PadOut sample(bool deliver);
+// Current keys / mouse buttons / wheel, and the controllers' state when there is one (`pad`; null:
+// none connected). `deliver`: this state goes to the game (cellPadGetData): presses since the
+// previous delivery count as down even if already released (input_taps_take).
+PadOut sample(bool deliver, const PadIn* pad = nullptr);
 // The pad button a control's keys press in missions under the game's current button assignment
 // ("R1", ...; "" when the control is not a button action or the assignment is not known yet).
 std::string mission_button(size_t c);
