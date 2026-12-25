@@ -99,12 +99,18 @@ target_compile_options(acfa-recomp PRIVATE -Wall -Wextra)
 # ---- generated PPU code (game-derived, from local/gen/ppu; never distributed) ----
 set(ACFA_GEN_DIR "${CMAKE_SOURCE_DIR}/local/gen/ppu" CACHE PATH "Directory with acfa-recomp output")
 file(GLOB ACFA_GEN_SRC CONFIGURE_DEPENDS "${ACFA_GEN_DIR}/*.cpp")
-set(ACFA_CPU_FLAGS -march=haswell)  # AVX2 + FMA + BMI2 (x86-64-v3)
+# AVX2 + FMA + BMI2 (x86-64-v3) by default: what the release builds for. A build for one machine
+# can name its own CPU (-DACFA_CPU_FLAGS=-march=native).
+set(ACFA_CPU_FLAGS -march=haswell CACHE STRING "CPU the generated code and the runtime are built for")
+# Optimisation flags of the generated PPU and SPU code, a list (-DACFA_GEN_FLAGS="-O3;-fprofile-use=...").
+set(ACFA_GEN_FLAGS -O2 CACHE STRING "Optimisation flags of the generated code")
+# Extra link flags of the game (what profile-guided or link-time optimisation needs at link time).
+set(ACFA_GAME_LINK_FLAGS "" CACHE STRING "Extra link flags of the game executable")
 
 if(ACFA_GEN_SRC)
   add_library(acfa_ppu_gen STATIC ${ACFA_GEN_SRC})
   target_include_directories(acfa_ppu_gen PRIVATE ${CMAKE_SOURCE_DIR}/src)
-  target_compile_options(acfa_ppu_gen PRIVATE -O2 ${ACFA_CPU_FLAGS} -fno-strict-aliasing -w)
+  target_compile_options(acfa_ppu_gen PRIVATE ${ACFA_GEN_FLAGS} ${ACFA_CPU_FLAGS} -fno-strict-aliasing -w)
 
   file(GLOB ACFA_RT_SRC CONFIGURE_DEPENDS
     ${CMAKE_SOURCE_DIR}/src/runtime/*.cpp
@@ -125,7 +131,7 @@ if(ACFA_GEN_SRC)
   endif()
   add_library(acfa_spu_gen STATIC ${ACFA_SPU_GEN_SRC})
   target_include_directories(acfa_spu_gen PRIVATE ${CMAKE_SOURCE_DIR}/src)
-  target_compile_options(acfa_spu_gen PRIVATE -O2 ${ACFA_CPU_FLAGS} -fno-strict-aliasing -w)
+  target_compile_options(acfa_spu_gen PRIVATE ${ACFA_GEN_FLAGS} ${ACFA_CPU_FLAGS} -fno-strict-aliasing -w)
 
   # Host-specific parts: Win32 (window, controllers, audio) or SDL3 on Linux.
   set(ACFA_WIN32_SRC
@@ -159,6 +165,7 @@ if(ACFA_GEN_SRC)
     pkg_check_modules(ACFA_HOST REQUIRED IMPORTED_TARGET dxvk-d3d11 dxvk-dxgi libvkd3d-utils sdl3 pangocairo)
     target_include_directories(acfa BEFORE PRIVATE ${CMAKE_SOURCE_DIR}/src/runtime/linux/include)
     target_link_libraries(acfa PRIVATE acfa_ppu_gen acfa_spu_gen acfa_spu acfa_ppu acfa_common PkgConfig::ACFA_HOST pthread)
+    target_link_options(acfa PRIVATE ${ACFA_GAME_LINK_FLAGS})
   endif()
 endif()
 
