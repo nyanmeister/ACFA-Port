@@ -268,6 +268,12 @@ struct Endpoint::Impl {
   }
 
   // ---- state helpers (mu held) ----
+  // The matching library's "hidden from search" (basic number 7), from the room's attributes as they stand.
+  void refresh_hidden() {
+    hidden = std::any_of(room.attrs.begin(), room.attrs.end(), [](const Attr& a) {
+      return a.type == 2 && a.id == 7 && a.number == 1;
+    });
+  }
   Member* member(const std::string& id) {
     for (Member& m : room.members)
       if (m.id == id) return &m;
@@ -337,7 +343,7 @@ struct Endpoint::Impl {
     if (!r.ok || std::memcmp(magic, "ACFA", 4) != 0 || version != kVersion || inst == instance) return;
     const bool peer = known_peer(from);
     if (!peer && !allowed(from)) return;
-    last_rx[key(from)] = Clock::now();
+    if (peer) last_rx[key(from)] = Clock::now();
     const bool is_reliable = kind >= kJoin && kind <= kRoomGone;
     u32 seq = 0;
     if (is_reliable) {
@@ -422,6 +428,7 @@ struct Endpoint::Impl {
           for (const Member& o : room.members)
             if (o.id != set.id) reliable(o.addr, kMemberNew, n);
           room.members.push_back(who);
+          last_rx[key(from)] = Clock::now();
           emit_room(RoomEvent::MemberJoined, who);
         }
         Writer w;
@@ -544,6 +551,9 @@ struct Endpoint::Impl {
         if (m.id != set.id) live.push_back(m.addr);
     for (const auto& [id, c] : conns)
       if (std::find(live.begin(), live.end(), c.addr) == live.end()) live.push_back(c.addr);
+    std::erase_if(last_rx, [&](const auto& entry) {
+      return std::none_of(live.begin(), live.end(), [&](const Addr& a) { return key(a) == entry.first; });
+    });
     if (now >= next_ping) {
       next_ping = now + kPingEvery;
       for (const Addr& a : live) raw(a, head(kPing).b);
@@ -593,13 +603,16 @@ Endpoint::~Endpoint() { stop(); }
 
 bool Endpoint::start(const Settings& s, std::string* error) {
   Impl& i = *impl_;
+  if (i.run) {
+    if (error) *error = "already running";
+    return false;
+  }
   auto fail = [&](const std::string& why) {
     if (error) *error = why;
     if (i.fd >= 0) close(i.fd);
     i.fd = -1;
     return false;
   };
-  if (i.run) return fail("already running");
   if (s.id.empty() || s.id.size() > 16) return fail("the player id needs 1 to 16 characters");
   Addr bind_to;
   if (!resolve(s.bind, s.port, &bind_to)) return fail("cannot resolve the local address " + s.bind);
@@ -635,6 +648,10 @@ void Endpoint::stop() {
 
 bool Endpoint::running() const { return impl_->run; }
 Addr Endpoint::local() const { return impl_->local_addr; }
+size_t Endpoint::last_rx_count() const {
+  std::lock_guard lk(impl_->mu);
+  return impl_->last_rx.size();
+}
 
 void Endpoint::on_room_event(std::function<void(RoomEvent, const Room&, const Member&)> fn) {
   std::lock_guard lk(impl_->mu);
@@ -654,8 +671,7 @@ Room Endpoint::create_room(const std::vector<Attr>& attrs, u32 slots) {
   i.room.members.push_back({i.set.id, i.set.name, {}, true});
   i.room.host = i.local_addr;
   i.slots = std::clamp<u32>(slots, 1, kMaxMembers);
-  // The matching library's "hidden from search" (basic number 7).
-  i.hidden = std::any_of(attrs.begin(), attrs.end(), [](const Attr& a) { return a.type == 2 && a.id == 7 && a.number == 1; });
+  i.refresh_hidden();
   i.have_room = i.hosting = true;
   return i.room;
 }
@@ -728,6 +744,7 @@ void Endpoint::set_room_attrs(const std::vector<Attr>& attrs) {
     std::erase_if(i.room.attrs, [&](const Attr& o) { return o.type == a.type && o.id == a.id; });
     i.room.attrs.push_back(a);
   }
+  i.refresh_hidden();
 }
 
 bool Endpoint::in_room(Room* out) const {

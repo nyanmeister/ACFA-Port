@@ -94,6 +94,8 @@ class Endpoint {
   void stop();
   bool running() const;
   Addr local() const;
+  // How many peers' last-heard times are kept: room members and connection peers only (read by the test).
+  size_t last_rx_count() const;
 
   // Called on the endpoint's thread, never under its lock.
   void on_room_event(std::function<void(RoomEvent, const Room& room, const Member& who)> fn);

@@ -1,7 +1,7 @@
 // Online play's core (runtime/online/online.h): endpoints on loopback addresses in one process,
 // playing a host, a guest and a latecomer. Expectations are written from the design (who learns
 // what, in which order), not read off the code. Run: acfa-online-test (exit status 0: all passed).
-// Uses 127.0.0.2 to 127.0.0.5 on UDP port 36580; one run at a time.
+// Uses 127.0.0.2 to 127.0.0.5 on UDP ports 36580 to 36583; one run at a time.
 #include <chrono>
 #include <cstdio>
 #include <mutex>
@@ -207,6 +207,61 @@ void play(int drop_every) {
   expect("the closed room is not found" + tag, c.ep.search().empty());
 }
 
+void room_visibility() {
+  Player a, b;
+  std::string err;
+  expect("visibility host starts", a.ep.start(settings("alpha", "127.0.0.2", {"127.0.0.3"}), &err));
+  expect("visibility guest starts", b.ep.start(settings("bravo", "127.0.0.3", {"127.0.0.2"}), &err));
+  Room made = a.ep.create_room(coop_attrs(), 2);
+  auto visible = [&] {
+    auto rooms = b.ep.search();
+    return rooms.size() == 1 && rooms[0].id == made.id;
+  };
+  expect("new room is visible", visible());
+  a.ep.set_room_attrs({{2, 7, false, 1, {}}});
+  expect("setting basic number 7 hides the room", b.ep.search().empty());
+  a.ep.set_room_attrs({{4, 7, false, 0, {}}});
+  expect("changing game number 7 keeps the room hidden", b.ep.search().empty());
+  a.ep.set_room_attrs({{2, 7, false, 0, {}}});
+  expect("clearing basic number 7 reveals the same room", visible());
+}
+
+void peer_timestamps() {
+  Player a, b;
+  std::string err;
+  expect("timestamp host starts", a.ep.start(settings("alpha", "127.0.0.2", {"127.0.0.3"}), &err));
+  Room made = a.ep.create_room(coop_attrs(), 2);
+  Settings s = settings("bravo", "127.0.0.3", {"127.0.0.2:36580"});
+  for (u16 port = kPort + 1; port <= kPort + 3; ++port) {
+    Player visitor;
+    s.port = port;
+    expect("visitor starts", visitor.ep.start(s, &err));
+    auto rooms = visitor.ep.search();
+    expect("host answers visitor on " + std::to_string(port), rooms.size() == 1 && rooms[0].id == made.id);
+  }
+  expect("searches leave no receive timestamps", a.ep.last_rx_count() == 0);
+  s.port = kPort;
+  expect("timestamp guest starts", b.ep.start(s, &err));
+  expect("timestamp guest joins", b.ep.join_room(made.id, {kIpA, kPort}, nullptr, &err));
+  expect("host tracks only the guest", a.ep.last_rx_count() == 1);
+  expect("guest tracks the host", b.ep.last_rx_count() == 1);
+  b.ep.leave_room();
+  expect("host stops tracking the departed guest", eventually([&] { return a.ep.last_rx_count() == 0; }));
+}
+
+void second_start() {
+  Player a, b;
+  std::string err;
+  Settings s = settings("alpha", "127.0.0.2", {"127.0.0.3"});
+  expect("first start succeeds", a.ep.start(s, &err));
+  expect("observer starts", b.ep.start(settings("bravo", "127.0.0.3", {"127.0.0.2"}), &err));
+  Room made = a.ep.create_room(coop_attrs(), 2);
+  expect("second start is refused", !a.ep.start(s, &err) && err == "already running");
+  auto rooms = b.ep.search();
+  expect("original endpoint still answers after a second start",
+         rooms.size() == 1 && rooms[0].id == made.id && rooms[0].host == Addr{kIpA, kPort});
+}
+
 // Garbage and strangers: nothing here may crash or be answered.
 void hostile() {
   Player a, stranger;
@@ -224,6 +279,9 @@ void hostile() {
 }  // namespace
 
 int main() {
+  room_visibility();
+  peer_timestamps();
+  second_start();
   play(0);
   play(3);
   hostile();
