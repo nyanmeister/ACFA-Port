@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.7.6-linux.8 (2026-12-26)
+
+- **START + SELECT opens PC SETTINGS from anywhere you can play or choose.** Press the two
+  together on a controller, or **F2** on the keyboard, in a menu or in a mission: PC SETTINGS
+  opens on CONTROLLERS, and the same press closes it. In a mission the game is paused with its
+  own PAUSE while the screen is up and goes on when you close it, so you can change a control,
+  try it, and come back. It does nothing on the title screen, in movies and while loading, while
+  the screen is waiting for you to press something for a control, and in an online room.
+- To tell the pair from a single press, START and SELECT alone now reach the game 150 ms late
+  (a quick tap still counts). **START + SELECT: OFF** on the CONTROLLERS page
+  (`[gamepad] settings_combo = off`) removes that wait; F2 keeps working.
+
 ## 0.7.6-linux.7 (2026-12-26)
 
 - **PC SETTINGS > CONTROLLERS, SET UP THIS CONTROLLER is now a list.** On a controller that
