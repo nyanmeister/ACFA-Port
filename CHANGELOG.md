@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.7.6-linux.6 (2026-12-26)
+
+- **Menus inside a mission no longer run away at high frame rates.** In the PAUSE dialog and
+  other menus shown during a mission, one press of a direction moved the cursor several times:
+  the game times its key repeat in frames (again after 16, then every 2), and a mission runs at
+  your frame rate, so at 165 the repeat began after a tenth of a second. Those menus now repeat
+  on the clock, as they do at 60: again after about a quarter of a second, then thirty times a
+  second. Play itself is untouched.
+
 ## 0.7.6-linux.5 (2026-12-26)
 
 - **PC SETTINGS > CONTROLLERS, LIVE INPUT:** inputs that are already given to a control are

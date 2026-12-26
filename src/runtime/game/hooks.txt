@@ -21,6 +21,7 @@
 0x00708770 ac_turn_update          # an AC body's yaw rate (body +516) from the frame's turn input (r3 turn object): the stick's full turn rate (probe)
 0x00ab2090 camera_follow           # the follow camera's eye / look-at point toward the frame's wanted ones (r3 camera, r5 wanted, f1 dt; spring 0xab14b8)
 0x0008ad48 menu_frame              # every frame: pads to key messages (menu mouse: probe, hover; menu_mouse.cpp)
+0x00068d90 menu_pads               # pad manager update (r3 manager, f1 dt): menu key repeat in missions
 0x002d9248 menu_dispatch           # dialog manager: a key message to its top dialog (stops the menu mouse probe)
 0x002d9008 menu_dispatch_sys       # the system dialog manager's (same)
 0x0044cee8 intro_notice            # boot: the save notice scene's update (r3 scene, state +32): skip intro (intro_skip.cpp)

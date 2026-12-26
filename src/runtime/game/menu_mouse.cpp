@@ -20,6 +20,7 @@
 
 #include <algorithm>
 #include <atomic>
+#include <bit>
 #include <chrono>
 #include <cmath>
 #include <deque>
@@ -103,6 +104,7 @@ std::atomic<u16> g_hold{0};  // a direction held for a slider far from the curso
 // Main thread only.
 bool g_probing = false;
 u32 g_probe_dialog = 0;
+bool g_mission_menu = false;
 u32 g_last_dialog = 0;
 // A menu that takes no keys for a moment stays a menu: CLIENT SELECT routes keys to no dialog for
 // two quick frames (about 7 ms) after each focus change (run 20261016-035810), which hid the
@@ -428,6 +430,7 @@ void drive_slider(float gx) {
 // One frame of the menu mouse on the game's main thread (before the pads become key messages).
 void frame(Ctx& ctx) {
   u32 framework = u32(ctx.r[3]);
+  g_mission_menu = false;
   if (ui::is_open() || sysdlg::shown() || !valid(framework)) return;
   // Probe: which dialog takes keys now.
   u32 msg = (u32(ctx.r[1]) - 0x80) & ~15u;
@@ -442,6 +445,7 @@ void frame(Ctx& ctx) {
   // selection itself and the dialog keeps none (TUNE), when it holds a list.
   u32 dlg_focus = dialog && valid(dialog + kDlgFocus) ? ppu::r32(dialog + kDlgFocus) : 0;
   bool menu = dialog && valid(dialog + kDlgFocus) && (dlg_focus != 0 || has_list(ctx, dialog));
+  g_mission_menu = menu && mission_running();  // exclude the cursor grace period after closing
   s64 now = now_ms();
   if (menu) g_menu_seen = now;
   bool grace = !menu && InputContext(g_context.load()) == InputContext::Menu && now - g_menu_seen < kMenuGraceMs;
@@ -652,6 +656,38 @@ void hook_menu_frame(Ctx& ctx, void (*orig)(Ctx&)) {
   rt::game::frame(ctx);
   orig(ctx);
 }
+
+// 0x8ad48 reads port 0's +8 (edges) and +12 (repeat) immediately after this call.
+// 0x68010 fires on the edge, then on underflow from 15 and subsequently from 1.
+// Count those intervals in 60 Hz ticks, leaving the pad's own counters running for play.
+void hook_menu_pads(Ctx& ctx, void (*orig)(Ctx&)) {
+  u32 manager = u32(ctx.r[3]);
+  double ticks = ctx.f[1] * 60.0;
+  bool menu_frame = u32(ctx.lr) == 0x8ad98;
+  orig(ctx);
+  if (!menu_frame) return;
+
+  u32 pad = r32(manager);
+  if (!pad) return;
+  constexpr u32 mask = 0x003c030f;  // D-pad, triggers and left stick in 0x8adcc
+  u32 held = r32(pad + 4) & mask;
+  if (!held) return;
+
+  // Track a hold across brief gaps in dialog focus. Only a new edge restarts the delay.
+  static double remaining[std::bit_width(mask)]{};
+  u32 repeat = r32(pad + 8) & mask;
+  for (; held; held &= held - 1) {
+    int i = std::countr_zero(held);
+    if (repeat & (1u << i)) {
+      remaining[i] = 16;
+    } else if ((remaining[i] -= ticks) <= 0) {
+      repeat |= 1u << i;
+      remaining[i] = 2 + std::fmod(remaining[i], 2.0);  // keep the fraction, skip missed repeats
+    }
+  }
+  if (rt::game::g_mission_menu) w32(pad + 12, (r32(pad + 12) & ~mask) | repeat);
+}
+
 // 0x2d9248 / 0x2d9008: a key message to a dialog manager (scenes' / system dialogs').
 void hook_menu_dispatch(Ctx& ctx, void (*orig)(Ctx&)) { rt::game::dispatch_hook(ctx, orig); }
 void hook_menu_dispatch_sys(Ctx& ctx, void (*orig)(Ctx&)) { rt::game::dispatch_hook(ctx, orig); }
