@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.7.6-linux.9 (2026-12-26)
+
+- **PC SETTINGS > CONTROLLERS: TRY IN AC TEST.** Choose it and the screen closes and the game
+  goes to AC TEST by itself: back from SYSTEM to the hub, ACSIS, AC TEST, about five seconds.
+  It presses the game's own menu buttons and only on the menus it recognises; press any key or
+  button on the way and it stops where it is. Offered when PC SETTINGS was opened from the
+  SYSTEM menu, the hub or the ACSIS menu; not in a mission and not in an online room.
+- Together with START + SELECT (or F2) this is the loop for trying controls: change something,
+  TRY IN AC TEST, fly; START + SELECT brings the settings back over the paused test and closes
+  them again. Leave with the test's own menu (START, QUIT TEST).
+
 ## 0.7.6-linux.8 (2026-12-26)
 
 - **START + SELECT opens PC SETTINGS from anywhere you can play or choose.** Press the two
