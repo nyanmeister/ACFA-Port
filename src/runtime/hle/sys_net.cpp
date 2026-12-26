@@ -1,8 +1,10 @@
-// HLE: sys_net (BSD sockets). The port runs offline: the network stack initializes, but there is
-// no network interface, so socket creation fails with ENETDOWN and name lookups fail. Pure helper
-// functions (inet_addr/inet_ntoa) work normally.
+// HLE: sys_net (BSD sockets). Online, the game's UDP-P2P sockets share the session's endpoint.
+// Offline and for other socket types, creation fails with ENETDOWN. Name lookups fail in either
+// mode. The address helpers (inet_addr/inet_ntoa) work normally.
 #include "runtime/hle.h"
 #include "runtime/memory.h"
+#include "runtime/online/p2p_sockets.h"
+#include "runtime/online/session.h"
 #include "runtime/ppu_thread.h"
 
 namespace rt {
@@ -42,20 +44,67 @@ s32 sys_net_initialize_network_ex(u32 param) {
 s32 sys_net_finalize_network() { return CELL_OK; }
 u32 _sys_net_errno_loc() { return errno_addr(); }
 s32 sys_net_free_thread_context(u64 tid, s32 flags) { return CELL_OK; }
+
+online::P2pSockets& sockets() {
+  static online::P2pSockets table(online::endpoint());
+  return table;
+}
+s32 result(s32 rc) { return rc < 0 ? fail(-rc) : rc; }
+u8* guest(u32 addr, u32 len) {
+  return addr && vm::committed(addr, len) ? ppu::mem() + addr : nullptr;
+}
+
 s32 sys_net_socket(s32 family, s32 type, s32 protocol) {
+  if (online::active() && family == 2 && type == 6 && protocol == 0) return result(sockets().socket());
   offline_note("socket");
   return fail(SYS_NET_ENETDOWN);
 }
-s32 sys_net_socketclose(s32 s) { return fail(SYS_NET_EBADF); }
-s32 sys_net_bind(s32 s, u32 addr, u32 len) { return fail(SYS_NET_EBADF); }
+s32 sys_net_socketclose(s32 s) {
+  if (!online::active()) return fail(SYS_NET_EBADF);
+  return result(sockets().close(s));
+}
+s32 sys_net_bind(s32 s, u32 addr, u32 len) {
+  if (!online::active()) return fail(SYS_NET_EBADF);
+  return result(sockets().bind(s, guest(addr, 16), len));
+}
 s32 sys_net_listen(s32 s, s32 backlog) { return fail(SYS_NET_EBADF); }
 s32 sys_net_getsockname(s32 s, u32 addr, u32 len) { return fail(SYS_NET_EBADF); }
 s32 sys_net_getsockopt(s32 s, s32 level, s32 opt, u32 val, u32 len) { return fail(SYS_NET_EBADF); }
-s32 sys_net_setsockopt(s32 s, s32 level, s32 opt, u32 val, u32 len) { return fail(SYS_NET_EBADF); }
-s32 sys_net_recvfrom(s32 s, u32 buf, u32 len, s32 flags, u32 addr, u32 alen) { return fail(SYS_NET_EBADF); }
-s32 sys_net_sendto(s32 s, u32 buf, u32 len, s32 flags, u32 addr, u32 alen) { return fail(SYS_NET_EBADF); }
-s32 sys_net_shutdown(s32 s, s32 how) { return fail(SYS_NET_EBADF); }
-s32 sys_net_socketpoll(u32 fds, s32 nfds, s32 ms) { return fail(SYS_NET_EINVAL); }
+s32 sys_net_setsockopt(s32 s, s32 level, s32 opt, u32 val, u32 len) {
+  if (!online::active()) return fail(SYS_NET_EBADF);
+  u32 value = len == 4 && guest(val, 4) ? ppu::r32(val) : 0;
+  return result(sockets().setsockopt(s, level, opt, value));
+}
+s32 sys_net_recvfrom(s32 s, u32 buf, u32 len, s32 flags, u32 addr, u32 alen) {
+  if (!online::active()) return fail(SYS_NET_EBADF);
+  u32 capacity = guest(alen, 4) ? ppu::r32(alen) : 0;
+  s32 rc = sockets().recvfrom(s, guest(buf, len), len, flags, guest(addr, 16), capacity);
+  if (rc >= 0) ppu::w32(alen, 16);
+  return result(rc);
+}
+s32 sys_net_sendto(s32 s, u32 buf, u32 len, s32 flags, u32 addr, u32 alen) {
+  if (!online::active()) return fail(SYS_NET_EBADF);
+  return result(sockets().sendto(s, guest(buf, len), len, flags, guest(addr, 16), alen));
+}
+s32 sys_net_shutdown(s32 s, s32 how) {
+  if (!online::active()) return fail(SYS_NET_EBADF);
+  return result(sockets().shutdown(s, how));
+}
+s32 sys_net_socketpoll(u32 fds, s32 nfds, s32 ms) {
+  if (!online::active() || nfds < 1 || nfds > 32 || !guest(fds, u32(nfds) * 8)) return fail(SYS_NET_EINVAL);
+  // Each pollfd: s32 fd, u16 events, u16 revents. The game polls one socket with no wait; a wait
+  // is not served (nothing here blocks), which an immediate answer satisfies.
+  s32 ready = 0;
+  for (s32 i = 0; i < nfds; ++i) {
+    u32 at = fds + u32(i) * 8;
+    u16 revents = 0;
+    s32 rc = sockets().poll(s32(ppu::r32(at)), ppu::r16(at + 4), revents);
+    if (rc < 0) return result(rc);
+    ppu::w16(at + 6, revents);
+    ready += rc;
+  }
+  return ready;
+}
 u32 sys_net_gethostbyname(u32 name) {
   offline_note("gethostbyname");
   return 0;  // NULL: lookup failed

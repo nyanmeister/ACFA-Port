@@ -171,6 +171,10 @@ if(ACFA_GEN_SRC)
     add_executable(acfa-online-test EXCLUDE_FROM_ALL tests/online_test.cpp src/runtime/online/online.cpp)
     target_include_directories(acfa-online-test PRIVATE ${CMAKE_SOURCE_DIR}/src)
     target_link_libraries(acfa-online-test PRIVATE pthread)
+    add_executable(acfa-p2p-sockets-test EXCLUDE_FROM_ALL tests/p2p_sockets_test.cpp
+      src/runtime/online/p2p_sockets.cpp src/runtime/online/online.cpp)
+    target_include_directories(acfa-p2p-sockets-test PRIVATE ${CMAKE_SOURCE_DIR}/src)
+    target_link_libraries(acfa-p2p-sockets-test PRIVATE pthread)
     # The bindings' controller layer against hand-worked pad words (tests/bindings_test.cpp).
     add_executable(acfa-bindings-test EXCLUDE_FROM_ALL tests/bindings_test.cpp src/runtime/bindings.cpp)
     target_include_directories(acfa-bindings-test BEFORE PRIVATE ${CMAKE_SOURCE_DIR}/src/runtime/linux/include)
