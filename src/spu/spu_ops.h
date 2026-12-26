@@ -8,6 +8,7 @@
 #pragma once
 #include <immintrin.h>
 
+#include <bit>
 #include <cmath>
 #include <cstring>
 
@@ -50,37 +51,35 @@ inline v128 shl128_bits(const v128& v, u32 bits) { return fromq(q(v) << (bits & 
 inline v128 shr128_bits(const v128& v, u32 bits) { return fromq(q(v) >> (bits & 7)); }
 
 // pshufb masks for byte-granular quadword shifts/rotates (host byte order).
+// Build the SPU tables at compile time so their initialization cannot execute
+// AVX2 instructions before main handles --version.
 struct ByteMasks {
-  __m128i rot[16], shl[16], shr[16];
-  ByteMasks() {
+  alignas(16) u8 rot[16][16], shl[16][16], shr[16][16];
+  constexpr ByteMasks() {
     for (int n = 0; n < 16; ++n) {
-      alignas(16) u8 r[16], l[16], s[16];
       for (int j = 0; j < 16; ++j) {
-        r[j] = u8((j - n) & 15);                     // BE rotate left by n bytes
-        l[j] = j - n >= 0 ? u8(j - n) : u8(0x80);    // BE shift left by n bytes
-        s[j] = j + n < 16 ? u8(j + n) : u8(0x80);    // BE shift right by n bytes
+        rot[n][j] = u8((j - n) & 15);                   // BE rotate left by n bytes
+        shl[n][j] = j - n >= 0 ? u8(j - n) : u8(0x80);  // BE shift left by n bytes
+        shr[n][j] = j + n < 16 ? u8(j + n) : u8(0x80);  // BE shift right by n bytes
       }
-      rot[n] = _mm_load_si128(reinterpret_cast<const __m128i*>(r));
-      shl[n] = _mm_load_si128(reinterpret_cast<const __m128i*>(l));
-      shr[n] = _mm_load_si128(reinterpret_cast<const __m128i*>(s));
     }
   }
 };
-inline const ByteMasks g_byte_masks;
+inline constexpr ByteMasks g_byte_masks;
 
 inline v128 rotqby(const v128& v, u32 n) {
   v128 r;
-  r.vi = _mm_shuffle_epi8(v.vi, g_byte_masks.rot[n & 15]);
+  r.vi = _mm_shuffle_epi8(v.vi, std::bit_cast<__m128i>(g_byte_masks.rot[n & 15]));
   return r;
 }
 inline v128 shlqby(const v128& v, u32 n) {  // n in 0..31 bytes
   v128 r;
-  r.vi = n >= 16 ? _mm_setzero_si128() : _mm_shuffle_epi8(v.vi, g_byte_masks.shl[n]);
+  r.vi = n >= 16 ? _mm_setzero_si128() : _mm_shuffle_epi8(v.vi, std::bit_cast<__m128i>(g_byte_masks.shl[n]));
   return r;
 }
 inline v128 shrqby(const v128& v, u32 n) {  // n in 0..31 bytes
   v128 r;
-  r.vi = n >= 16 ? _mm_setzero_si128() : _mm_shuffle_epi8(v.vi, g_byte_masks.shr[n]);
+  r.vi = n >= 16 ? _mm_setzero_si128() : _mm_shuffle_epi8(v.vi, std::bit_cast<__m128i>(g_byte_masks.shr[n]));
   return r;
 }
 
@@ -117,7 +116,7 @@ inline v128 shufb(const v128& a, const v128& b, const v128& c) {
 // Insertion controls for cbd/chd/cwd/cdd (BE byte offset, element size 1/2/4/8).
 struct InsertTable {
   v128 v[4][16];
-  InsertTable() {
+  constexpr InsertTable() {
     const u32 sizes[4] = {1, 2, 4, 8};
     for (int s = 0; s < 4; ++s)
       for (u32 off = 0; off < 16; ++off) {
@@ -130,7 +129,7 @@ struct InsertTable {
       }
   }
 };
-inline const InsertTable g_insert;
+inline constexpr InsertTable g_insert;
 inline v128 insert_ctrl(u32 off, int size_index) { return g_insert.v[size_index][off & 15]; }
 
 [[noreturn]] void halt(rt::spu::Thread& t, const char* why, u32 pc, u32 w);
