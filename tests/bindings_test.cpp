@@ -185,6 +185,55 @@ void buttons_can_be_swapped() {
   expect("unbound A", press(pressed(kPadA)).d2, 0);
 }
 
+void descriptions_follow_the_pad() {
+  auto words = [](const char* what, const std::string& got, const char* want) {
+    ++g_checked;
+    if (got == want) return;
+    ++g_failed;
+    std::printf("FAIL %s: got '%s', expected '%s'\n", what, got.c_str(), want);
+  };
+  load_with("");
+  // REGULAR-A before the first mission, in setup order. Menu actions are independent of KEY ASSIGN.
+  const struct {
+    PadInput input;
+    const char *pad, *mission, *menu;
+  } questions[] = {
+      {kPadA, "CROSS", "right arm weapon", "choose"}, {kPadB, "CIRCLE", "switch right weapon", "back"},
+      {kPadX, "SQUARE", "left arm weapon", "square button"}, {kPadY, "TRIANGLE", "switch left weapon", "triangle button"},
+      {kPadLB, "L1", "overed boost", "previous page"}, {kPadRB, "R1", "shoulder weapon", "next page"},
+      {kPadLT, "L2", "boost", "nothing"}, {kPadRT, "R2", "quick boost", "nothing"},
+      {kPadLeftX, "L STICK LEFT", "move left", "nothing"}, {kPadLeftY, "L STICK UP", "move forward", "nothing"},
+      {kPadRightX, "R STICK LEFT", "turn left", "nothing"}, {kPadRightY, "R STICK UP", "look up", "nothing"},
+      {kPadDpadUp, "D-PAD UP", "nothing", "up"}, {kPadDpadDown, "D-PAD DOWN", "nothing", "down"},
+      {kPadDpadLeft, "D-PAD LEFT", "nothing", "left"}, {kPadDpadRight, "D-PAD RIGHT", "nothing", "right"},
+      {kPadStart, "START", "pause", "start / key guide"}, {kPadBack, "SELECT", "nothing", "select button"},
+      {kPadLS, "L3", "L3 button", "nothing"}, {kPadRS, "R3", "reset view", "nothing"},
+  };
+  for (auto q : questions) {
+    auto d = describe_pad(q.input);
+    words(q.pad, d.pad, q.pad);
+    words(q.pad, d.mission, q.mission);
+    words(q.pad, d.menu, q.menu);
+  }
+  expect("before a mission", describe_pad(kPadA).using_default, true);
+  load_with("cross = B\ncircle = A\nlstick = right\nrstick = left\n");
+  auto a = describe_pad(kPadA);
+  words("A moved", a.pad, "CIRCLE");
+  words("A mission", a.mission, "switch right weapon");
+  words("A menu", a.menu, "back");
+  words("B mission", describe_pad(kPadB).mission, "right arm weapon");
+  words("left stick up", describe_pad(kPadLeftY).mission, "look up");
+  words("right stick right", describe_pad(kPadRightX, true).mission, "move right");
+  load_with("cross =\nrstick = none\nassault_armor = Paddle1\nlstick_up = DpadUp\n");
+  words("unbound A", describe_pad(kPadA).mission, "nothing");
+  words("disabled stick", describe_pad(kPadRightY).mission, "nothing");
+  words("paddle", describe_pad(kPadPaddle1).mission, "assault armor");
+  words("menu paddle", describe_pad(kPadPaddle1).menu, "nothing");
+  words("button as stick", describe_pad(kPadDpadUp).mission, "move forward");
+  load_with("l2 = A\nr2 = A\nassault_armor = A\n");
+  words("four actions", describe_pad(kPadA).mission, "right arm weapon, boost, quick boost and more");
+}
+
 void sequences_run_from_buttons_in_missions_only() {
   load_with("assault_armor = Paddle1\nhalf_boost = Paddle3\n");
   g_context = rt::game::InputContext::Gameplay;
@@ -213,6 +262,15 @@ void buttons_are_buttons_keys_are_actions() {
   expect("key E: the shoulder weapon's button", press(PadIn{}).d2, CROSS);
   g_keys['E'] = false;
   expect("RB: R1 itself", press(pressed(kPadRB)).d2, R1);
+  auto cross = describe_pad(kPadA);
+  expect("live assignment", cross.using_default, false);
+  expect("both Cross actions", cross.mission == "right arm weapon, shoulder weapon", true);
+  expect("Cross still chooses", cross.menu == "choose", true);
+  expect("R1 lost its action", describe_pad(kPadRB).mission == "nothing", true);
+  g_assignment[rt::game::kSlotBoost] = 0x14;
+  g_assignment[rt::game::kSlotStrafeLeft] = 0xff;
+  expect("boost on D-pad", describe_pad(kPadDpadUp).mission == "boost", true);
+  expect("unassigned strafe", describe_pad(kPadLeftX).mission == "nothing", true);
   g_have_assignment = false;
 }
 
@@ -248,6 +306,7 @@ int main() {
   triggers_pass_their_travel();
   sticks_follow_their_setting();
   buttons_can_be_swapped();
+  descriptions_follow_the_pad();
   sequences_run_from_buttons_in_missions_only();
   buttons_are_buttons_keys_are_actions();
   focus_gates_the_keyboard_not_the_controller();

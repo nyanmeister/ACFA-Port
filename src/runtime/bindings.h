@@ -14,6 +14,7 @@
 // PS3's controller does not have (back paddles, Guide, ...) can be bound like any other. The
 // sticks and the triggers' travel pass through.
 #pragma once
+#include <span>
 #include <string>
 #include <vector>
 
@@ -53,7 +54,9 @@ enum PadInput : u32 {
   kPadA, kPadB, kPadX, kPadY, kPadLB, kPadRB, kPadLT, kPadRT, kPadLS, kPadRS, kPadBack, kPadStart,
   kPadDpadUp, kPadDpadDown, kPadDpadLeft, kPadDpadRight,
   kPadGuide, kPadMisc1, kPadPaddle1, kPadPaddle2, kPadPaddle3, kPadPaddle4, kPadTouchpad,
-  kPadMisc2, kPadMisc3, kPadMisc4, kPadMisc5, kPadMisc6, kPadInputCount
+  kPadMisc2, kPadMisc3, kPadMisc4, kPadMisc5, kPadMisc6, kPadInputCount,
+  // Stick axes are routed separately, outside the button mask.
+  kPadLeftX, kPadLeftY, kPadRightX, kPadRightY
 };
 // The controllers' state for sample(): bit i set while PadInput i is down (a trigger: past the
 // travel the game counts as pressed), the triggers' travel, the sticks as cellPad has them (128
@@ -67,6 +70,22 @@ struct PadIn {
 // The pad controls the keyboard and mouse can drive, in settings-file order.
 size_t control_count();
 const char* control_name(size_t c);  // as in the settings file: "cross", "lstick_up", ...
+
+// The captions shared by KEYBOARD / MOUSE, MENU KEYS and CONTROLLERS.
+struct ControlText {
+  const char* control;
+  const char* action;
+  const char* pad;
+};
+const ControlText* text_for(size_t c, bool menu);
+std::span<const ControlText> menu_controls();
+
+struct PadDescription {
+  std::string pad, mission, menu;
+  bool using_default;
+};
+// Follow [gamepad] and the last mission's KEY ASSIGN. Stick questions ask for left or up.
+PadDescription describe_pad(PadInput input, bool positive = false);
 
 void load(const acfa::Ini& ini);  // [keyboard] and [mouse]; logs what it read
 void store(acfa::Ini& ini);       // the current bindings and mouse settings

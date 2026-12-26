@@ -70,53 +70,8 @@ constexpr int kGamePage = 3;
 constexpr int kOnlinePage = 4;
 constexpr int kControllersPage = 5;
 
-// Action names of the pad controls under the game's SIMPLE layout (GAME_NOTES), and the control.
-struct ControlText {
-  const char* control;
-  const char* action;
-  const char* pad;
-};
-const ControlText kControlText[] = {
-    {"lstick_up", "MOVE FORWARD", "L STICK UP"},     {"lstick_down", "MOVE BACK", "L STICK DOWN"},
-    {"lstick_left", "MOVE LEFT", "L STICK LEFT"},    {"lstick_right", "MOVE RIGHT", "L STICK RIGHT"},
-    {"rstick_up", "LOOK UP", "R STICK UP"},          {"rstick_down", "LOOK DOWN", "R STICK DOWN"},
-    {"rstick_left", "TURN LEFT", "R STICK LEFT"},    {"rstick_right", "TURN RIGHT", "R STICK RIGHT"},
-    {"cross", "RIGHT ARM WEAPON", "CROSS"},          {"square", "LEFT ARM WEAPON", "SQUARE"},
-    {"r1", "SHOULDER WEAPON", "R1"},                 {"circle", "SWITCH RIGHT WEAPON", "CIRCLE"},
-    {"triangle", "SWITCH LEFT WEAPON", "TRIANGLE"},  {"l2", "BOOST", "L2"},
-    {"r2", "QUICK BOOST", "R2"},                     {"l1", "OVERED BOOST", "L1"},
-    {"r3", "RESET VIEW", "R3"},                      {"l3", "L3 BUTTON", "L3"},
-    {"start", "PAUSE", "START"},                     {"select", "SELECT BUTTON", "SELECT"},
-    {"up", "MENU UP", "D-PAD UP"},                   {"down", "MENU DOWN", "D-PAD DOWN"},
-    {"left", "MENU LEFT", "D-PAD LEFT"},             {"right", "MENU RIGHT", "D-PAD RIGHT"},
-    {"quick_turn_left", "QUICK TURN LEFT", "R STICK + QB"},
-    {"quick_turn_right", "QUICK TURN RIGHT", "R STICK + QB"},
-    {"two_stage_turn_left", "2-STAGE QUICK TURN LEFT", "R STICK + QB 2-STAGE"},
-    {"two_stage_turn_right", "2-STAGE QUICK TURN RIGHT", "R STICK + QB 2-STAGE"},
-    {"two_stage_boost", "2-STAGE QUICK BOOST", "QB HALF, THEN FULL"},
-    {"half_boost", "QUICK BOOST HALF PRESS", "QB HALF (HOLD)"},
-    {"assault_armor", "ASSAULT ARMOR", "SWITCHES + OB"},
-};
-const ControlText* control_text(size_t c) {
-  std::string name = bindings::control_name(c);
-  for (const auto& t : kControlText)
-    if (name == t.control) return &t;
-  return nullptr;
-}
-// The MENU KEYS page: what the controls do in the game's menus.
-const ControlText kMenuText[] = {
-    {"up", "UP", "D-PAD UP"},           {"down", "DOWN", "D-PAD DOWN"},        {"left", "LEFT", "D-PAD LEFT"},
-    {"right", "RIGHT", "D-PAD RIGHT"},  {"cross", "CHOOSE", "CROSS"},          {"circle", "BACK", "CIRCLE"},
-    {"start", "START / KEY GUIDE", "START"}, {"l1", "PREVIOUS PAGE", "L1"},    {"r1", "NEXT PAGE", "R1"},
-    {"triangle", "TRIANGLE BUTTON", "TRIANGLE"}, {"square", "SQUARE BUTTON", "SQUARE"}, {"select", "SELECT BUTTON", "SELECT"},
-};
-const ControlText* menu_text(size_t c) {
-  std::string name = bindings::control_name(c);
-  for (const auto& t : kMenuText)
-    if (name == t.control) return &t;
-  return nullptr;
-}
-const ControlText* text_for(size_t c, bool menu) { return menu ? menu_text(c) : control_text(c); }
+using bindings::ControlText;
+using bindings::text_for;
 
 std::string upper(std::string s) {
   for (char& ch : s) ch = char(std::toupper(static_cast<unsigned char>(ch)));
@@ -161,6 +116,7 @@ u32 g_forget_id = 0;
 struct ControllerView {
   static constexpr int axes = 10, buttons = 32, hats = 4;
   pads::RawState raw;
+  pads::LiveInput live;
   std::optional<pads::Setup> setup;
   int bank = 0;
   bool reading = false;
@@ -495,7 +451,7 @@ std::vector<Row> build_rows(int page) {
     const bool menu = page == 2;
     std::vector<size_t> order;  // the MENU KEYS page in its own order (directions, choose, back, ...)
     if (menu) {
-      for (const ControlText& t : kMenuText)
+      for (const ControlText& t : bindings::menu_controls())
         for (size_t c = 0; c < bindings::control_count(); ++c)
           if (t.control == std::string(bindings::control_name(c))) order.push_back(c);
     } else {
@@ -1425,6 +1381,9 @@ void tick() {
       g_pad_view.reading = false;
       scan_controllers();
     }
+#ifndef _WIN32
+    if (g_pad_view.reading) g_pad_view.live = pads::live_input(g_pad_view.raw);
+#endif
     if (g_pad_view.setup) {
       if (!input_isolated() && input_has_focus()) g_pad_view.setup->sample(g_pad_view.raw, Clock::now());
       g_repeat_dir = dir;
@@ -1908,13 +1867,40 @@ struct Snapshot {
   std::string toast;
 };
 
+constexpr const char* kDefaultNote = "Mission actions use REGULAR-A until you start a mission";
+
+// Leave room for the other columns in review and for both contexts in the live line.
+void shorten_list(std::string& list, size_t limit) {
+  if (list.size() <= limit) return;
+  size_t comma = list.find(", ");
+  if (comma != std::string::npos) list.replace(comma, std::string::npos, " and more");
+}
+
 void draw_inputs(const ControllerView& v) {
   if (!v.reading) return;
   const auto& raw = v.raw;
-  float y = v.setup && v.setup->done() ? 396 : 328;
+  float y = v.setup && v.setup->done() ? 378 : 328;
   std::string title = "LIVE INPUT";
   if (v.banks() > 1) title += acfa::strprintf("    %d / %d    PAGE UP / DOWN", v.bank + 1, v.banks());
   text(title, g_gfx.row, 94, y, kRowR, y + 28, 0.8f);
+  if (!v.live.name.empty()) {
+    std::string line = v.live.name;
+    if (v.live.input == bindings::kPadInputCount) {
+      line += ": not set up";
+    } else {
+      auto d = bindings::describe_pad(v.live.input, v.live.positive);
+      if (d.pad.empty()) d.pad = bindings::input_name(bindings::kPad + v.live.input);
+      if (d.pad.size() + d.mission.size() + d.menu.size() > 80) {
+        shorten_list(d.pad, 20);
+        shorten_list(d.mission, 32);
+        shorten_list(d.menu, 25);
+      }
+      if (!d.pad.empty()) line += " is " + d.pad;
+      line += ": " + d.mission + " (menus: " + d.menu + ")";
+      if (!v.setup && d.using_default) text(kDefaultNote, g_gfx.date, 640, y, kRowR - 15, y + 28, 0.7f);
+    }
+    text(line, g_gfx.help, 94, y + 181, kRowR - 15, y + 210, 0.95f);
+  }
   y += 32;
   frame(kRowL, y, kRowR, y + 148, 0.55f, 0.28f);
   for (int i = 0; i < v.axes; ++i) {
@@ -1955,18 +1941,31 @@ void draw_inputs(const ControllerView& v) {
 void draw_setup(const pads::Setup& setup) {
   if (setup.done()) {
     for (int i = 0; i < setup.count; ++i) {
-      float x = 94 + (i / 10) * 562, y = kListTop + (i % 10) * 26;
-      text(setup.label(i), g_gfx.row, x, y, x + 242, y + 26, 0.72f);
-      text(setup.describe(i), g_gfx.help, x + 248, y, x + 526, y + 26, 0.95f);
+      auto d = bindings::describe_pad(setup.input(i));
+      shorten_list(d.mission, 24);
+      float x = kRowL + (i / 10) * 574, y = kListTop + (i % 10) * 25;
+      if (i % 10 == 0) {
+        text("CONTROL", g_gfx.tab, x, 104, x + 164, 128, 0.65f);
+        text("INPUT", g_gfx.tab, x + 170, 104, x + 354, 128, 0.65f);
+        text("IN A MISSION", g_gfx.tab, x + 360, 104, x + 554, 128, 0.65f);
+      }
+      if (i == 0 && d.using_default) text(kDefaultNote, g_gfx.date, 500, kButtonsY, kRowR, kButtonsY + kRowH, 0.7f);
+      text(setup.label(i), g_gfx.tab, x, y, x + 164, y + 25, 0.8f);
+      text(setup.describe(i), g_gfx.value, x + 170, y, x + 354, y + 25, 0.95f);
+      text(d.mission, g_gfx.tab, x + 360, y, x + 554, y + 25, 0.8f);
     }
     return;
   }
   int step = setup.step();
-  frame(kRowL, kListTop, kRowR, 298, 0.55f, 0.28f);
-  text(acfa::strprintf("CONTROL  %d / %d", step + 1, setup.count), g_gfx.row, 94, 140, kRowR, 172, 0.7f);
+  auto d = bindings::describe_pad(setup.input(step));
+  frame(kRowL, kListTop, kRowR, 318, 0.55f, 0.28f);
+  text(acfa::strprintf("CONTROL  %d / %d", step + 1, setup.count), g_gfx.row, 94, 134, kRowR, 164, 0.7f);
+  if (d.using_default) text(kDefaultNote, g_gfx.date, 540, 134, kRowR - 15, 164, 0.7f);
   std::string prompt = "Press or move what should be ";
-  text(prompt + setup.label(step), g_gfx.dlg_title, 94, 178, kRowR - 15, 225, 0.95f);
-  text(setup.hint(), g_gfx.help, 94, 238, kRowR - 15, 278, 0.85f);
+  text(prompt + setup.label(step), g_gfx.dlg_title, 94, 164, kRowR - 15, 211, 0.95f);
+  text("In a mission: " + d.mission, g_gfx.help, 94, 213, kRowR - 15, 242, 0.95f);
+  text("In menus: " + d.menu, g_gfx.help, 94, 242, kRowR - 15, 271, 0.95f);
+  text(setup.hint(), g_gfx.help, 94, 278, kRowR - 15, 310, 0.75f);
 }
 
 void draw(const Snapshot& s, u32 w, u32 h) {

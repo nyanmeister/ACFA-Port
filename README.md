@@ -75,10 +75,12 @@ All connected controllers play together as one pad. What a button does in a miss
 
 **SYSTEM > PC SETTINGS > CONTROLLERS** lists connected controllers. Windows lists XInput and supported PlayStation controllers. On Linux you can also set up a joystick or change a controller's layout.
 
-1. Choose **DEVICE** with Left and Right. Check the numbered axis bars and the button and hat lights. Page Up and Page Down show more inputs on large devices.
-2. Centre the sticks and put any throttle at its idle end. Choose **SET UP THIS CONTROLLER**. Press a button, push a hat or move an axis as prompted. Return everything to its starting position after each answer.
+1. Choose **DEVICE** with Left and Right. **LIVE INPUT** shows the last button, hat direction or axis you moved that is still active. It shows what that input does with the current setup, or “not set up” for an unmapped input. Page Up and Page Down show more inputs on large devices.
+2. Centre the sticks and put any throttle at its idle end. Choose **SET UP THIS CONTROLLER**. Each question shows what the control does in a mission and in menus. Press a button, push a hat or move an axis as prompted. Return everything to its starting position after each answer.
 3. For each stick, show left and up. The opposite directions follow automatically. For L2 and R2, use a button or move an axis from an end for full travel, or from the centre for half travel. You can use opposite halves for separate controls.
-4. Space skips a control, Backspace goes back one and Esc cancels. Review the list, choose **SAVE** or **DISCARD** with Left and Right, then press Enter.
+4. Space skips a control, Backspace goes back one and Esc cancels. Review each input and its mission action, choose **SAVE** or **DISCARD** with Left and Right, then press Enter.
+
+The descriptions follow `[gamepad]` and the game's **KEY ASSIGN** from your last mission. Before your first mission in a session they use **REGULAR-A**. After changing the game's control type or key assignment, start a mission to update the descriptions.
 
 **SAVE** applies immediately to controllers with the same device ID (GUID) and writes `mapping.<guid> = <SDL mapping>` under `[gamepad]`. **FORGET THIS SETUP** asks before restoring SDL's original layout. A joystick without an original layout returns to **NOT SET UP YET**.
 

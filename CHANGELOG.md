@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.7.6-linux.4 (2026-12-26)
+
+- **PC SETTINGS > CONTROLLERS** says what each control does. Every setup question shows the
+  control's action in a mission and in menus ("In a mission: switch right weapon. In menus:
+  back"), the review lists each control with what was chosen and its mission action, and LIVE
+  INPUT names what you touch ("Button 3 is TRIANGLE: switch left weapon"). The words follow the
+  `[gamepad]` section and the game's own KEY ASSIGN as last seen in a mission; before the first
+  mission of a run they describe REGULAR-A, and the page says so.
+
 ## 0.7.6-linux.3 (2026-12-26)
 
 Settings that used to need the settings file are now in the game, and any joystick can be used.

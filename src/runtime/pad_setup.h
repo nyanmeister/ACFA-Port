@@ -4,7 +4,10 @@
 #include <chrono>
 #include <cstdint>
 #include <string>
+#include <string_view>
 #include <vector>
+
+#include "runtime/bindings.h"
 
 namespace rt::pads {
 
@@ -26,6 +29,8 @@ class Setup {
   bool releasing() const { return releasing_; }
   int duplicate() const { return duplicate_; }  // index of the earlier answer, or -1
   static const char* label(int step);
+  static bindings::PadInput input(int step);
+  static bindings::PadInput input_for_field(std::string_view field);
   std::string hint() const;
   int rest(size_t axis) const { return axis < rest_.size() ? rest_[axis] : 0; }
   std::string describe(int step) const;

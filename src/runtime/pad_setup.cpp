@@ -8,17 +8,21 @@ namespace {
 
 // A stick question names the negative end of a whole axis. SDL infers the other end.
 enum Role { Button, Trigger, Stick };
+using namespace rt::bindings;
 constexpr struct {
   const char* label;
   const char* field;
+  PadInput input;
   Role role = Button;
 } controls[] = {
-    {"CROSS", "a"}, {"CIRCLE", "b"}, {"SQUARE", "x"}, {"TRIANGLE", "y"},
-    {"L1", "leftshoulder"}, {"R1", "rightshoulder"}, {"L2", "lefttrigger", Trigger}, {"R2", "righttrigger", Trigger},
-    {"LEFT STICK LEFT", "leftx", Stick}, {"LEFT STICK UP", "lefty", Stick},
-    {"RIGHT STICK LEFT", "rightx", Stick}, {"RIGHT STICK UP", "righty", Stick},
-    {"D-PAD UP", "dpup"}, {"D-PAD DOWN", "dpdown"}, {"D-PAD LEFT", "dpleft"}, {"D-PAD RIGHT", "dpright"},
-    {"START", "start"}, {"SELECT", "back"}, {"L3", "leftstick"}, {"R3", "rightstick"},
+    {"CROSS", "a", kPadA}, {"CIRCLE", "b", kPadB}, {"SQUARE", "x", kPadX}, {"TRIANGLE", "y", kPadY},
+    {"L1", "leftshoulder", kPadLB}, {"R1", "rightshoulder", kPadRB},
+    {"L2", "lefttrigger", kPadLT, Trigger}, {"R2", "righttrigger", kPadRT, Trigger},
+    {"LEFT STICK LEFT", "leftx", kPadLeftX, Stick}, {"LEFT STICK UP", "lefty", kPadLeftY, Stick},
+    {"RIGHT STICK LEFT", "rightx", kPadRightX, Stick}, {"RIGHT STICK UP", "righty", kPadRightY, Stick},
+    {"D-PAD UP", "dpup", kPadDpadUp}, {"D-PAD DOWN", "dpdown", kPadDpadDown},
+    {"D-PAD LEFT", "dpleft", kPadDpadLeft}, {"D-PAD RIGHT", "dpright", kPadDpadRight},
+    {"START", "start", kPadStart}, {"SELECT", "back", kPadBack}, {"L3", "leftstick", kPadLS}, {"R3", "rightstick", kPadRS},
 };
 static_assert(std::size(controls) == Setup::count);
 constexpr int kTravel = 26000, kRelease = 5000;
@@ -34,6 +38,12 @@ bool pressed(const RawState& raw) {
 Setup::Setup(const RawState& raw) : rest_(raw.axes), releasing_(pressed(raw)) {}
 
 const char* Setup::label(int step) { return controls[step].label; }
+bindings::PadInput Setup::input(int step) { return controls[step].input; }
+bindings::PadInput Setup::input_for_field(std::string_view field) {
+  for (const auto& c : controls)
+    if (field == c.field) return c.input;
+  return bindings::kPadInputCount;
+}
 
 void Setup::ask(int step, const RawState& raw) {
   step_ = step;

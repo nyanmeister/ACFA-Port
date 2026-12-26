@@ -33,37 +33,59 @@ enum class Kind { D1, D2, Axis, Macro };
 // two-stage quick boost, the quick boost held half pressed, assault armor.
 enum Macro { kQuickTurnLeft, kQuickTurnRight, kTwoStageTurnLeft, kTwoStageTurnRight, kTwoStageBoost, kHalfBoost, kAssaultArmor };
 struct Control {
-  const char* name;
+  ControlText text;
   Kind kind;
   u16 bit;
   int axis;       // 0 lx, 1 ly, 2 rx, 3 ry
   bool positive;
-  int slot;       // the action it stands for in missions (rt::game::KeySlot, the SIMPLE / REGULAR-A
-                  // meaning of the button; -1: the button itself); Kind::Macro: the Macro
+  int slot;       // REGULAR-A KeySlot, -1 for no action, or the Macro for Kind::Macro
+
+  // Only button keys follow KEY ASSIGN. Stick keys always drive their own direction.
+  bool button_action() const { return (kind == Kind::D1 || kind == Kind::D2) && slot >= 0; }
 };
 using namespace rt::game;
 const Control kControls[] = {
-    {"lstick_up", Kind::Axis, 0, 1, false, -1},     {"lstick_down", Kind::Axis, 0, 1, true, -1},
-    {"lstick_left", Kind::Axis, 0, 0, false, -1},   {"lstick_right", Kind::Axis, 0, 0, true, -1},
-    {"rstick_up", Kind::Axis, 0, 3, false, -1},     {"rstick_down", Kind::Axis, 0, 3, true, -1},
-    {"rstick_left", Kind::Axis, 0, 2, false, -1},   {"rstick_right", Kind::Axis, 0, 2, true, -1},
-    {"cross", Kind::D2, CROSS, 0, false, kSlotRightWeapon},       {"square", Kind::D2, SQUARE, 0, false, kSlotLeftWeapon},
-    {"r1", Kind::D2, R1, 0, false, kSlotShoulder},                {"circle", Kind::D2, CIRCLE, 0, false, kSlotSwitchRight},
-    {"triangle", Kind::D2, TRIANGLE, 0, false, kSlotSwitchLeft},  {"l2", Kind::D2, L2, 0, false, kSlotBoost},
-    {"r2", Kind::D2, R2, 0, false, kSlotQuickBoost},              {"l1", Kind::D2, L1, 0, false, kSlotOveredBoost},
-    {"r3", Kind::D1, R3, 0, false, kSlotResetView},               {"l3", Kind::D1, L3, 0, false, kSlotLock},
-    {"start", Kind::D1, START, 0, false, kSlotPause},             {"select", Kind::D1, SELECT, 0, false, -1},
-    {"up", Kind::D1, UP, 0, false, -1},             {"down", Kind::D1, DOWN, 0, false, -1},
-    {"left", Kind::D1, LEFT, 0, false, -1},         {"right", Kind::D1, RIGHT, 0, false, -1},
-    {"quick_turn_left", Kind::Macro, 0, 0, false, kQuickTurnLeft},
-    {"quick_turn_right", Kind::Macro, 0, 0, false, kQuickTurnRight},
-    {"two_stage_turn_left", Kind::Macro, 0, 0, false, kTwoStageTurnLeft},
-    {"two_stage_turn_right", Kind::Macro, 0, 0, false, kTwoStageTurnRight},
-    {"two_stage_boost", Kind::Macro, 0, 0, false, kTwoStageBoost},
-    {"half_boost", Kind::Macro, 0, 0, false, kHalfBoost},
-    {"assault_armor", Kind::Macro, 0, 0, false, kAssaultArmor},
+    {{"lstick_up", "MOVE FORWARD", "L STICK UP"}, Kind::Axis, 0, 1, false, kSlotMoveForward},
+    {{"lstick_down", "MOVE BACK", "L STICK DOWN"}, Kind::Axis, 0, 1, true, kSlotMoveBack},
+    {{"lstick_left", "MOVE LEFT", "L STICK LEFT"}, Kind::Axis, 0, 0, false, kSlotStrafeLeft},
+    {{"lstick_right", "MOVE RIGHT", "L STICK RIGHT"}, Kind::Axis, 0, 0, true, kSlotStrafeRight},
+    {{"rstick_up", "LOOK UP", "R STICK UP"}, Kind::Axis, 0, 3, false, kSlotLookUp},
+    {{"rstick_down", "LOOK DOWN", "R STICK DOWN"}, Kind::Axis, 0, 3, true, kSlotLookDown},
+    {{"rstick_left", "TURN LEFT", "R STICK LEFT"}, Kind::Axis, 0, 2, false, kSlotRotateLeft},
+    {{"rstick_right", "TURN RIGHT", "R STICK RIGHT"}, Kind::Axis, 0, 2, true, kSlotRotateRight},
+    {{"cross", "RIGHT ARM WEAPON", "CROSS"}, Kind::D2, CROSS, 0, false, kSlotRightWeapon},
+    {{"square", "LEFT ARM WEAPON", "SQUARE"}, Kind::D2, SQUARE, 0, false, kSlotLeftWeapon},
+    {{"r1", "SHOULDER WEAPON", "R1"}, Kind::D2, R1, 0, false, kSlotShoulder},
+    {{"circle", "SWITCH RIGHT WEAPON", "CIRCLE"}, Kind::D2, CIRCLE, 0, false, kSlotSwitchRight},
+    {{"triangle", "SWITCH LEFT WEAPON", "TRIANGLE"}, Kind::D2, TRIANGLE, 0, false, kSlotSwitchLeft},
+    {{"l2", "BOOST", "L2"}, Kind::D2, L2, 0, false, kSlotBoost},
+    {{"r2", "QUICK BOOST", "R2"}, Kind::D2, R2, 0, false, kSlotQuickBoost},
+    {{"l1", "OVERED BOOST", "L1"}, Kind::D2, L1, 0, false, kSlotOveredBoost},
+    {{"r3", "RESET VIEW", "R3"}, Kind::D1, R3, 0, false, kSlotResetView},
+    {{"l3", "L3 BUTTON", "L3"}, Kind::D1, L3, 0, false, kSlotLock},
+    {{"start", "PAUSE", "START"}, Kind::D1, START, 0, false, kSlotPause},
+    {{"select", "SELECT BUTTON", "SELECT"}, Kind::D1, SELECT, 0, false, -1},
+    {{"up", "MENU UP", "D-PAD UP"}, Kind::D1, UP, 0, false, -1},
+    {{"down", "MENU DOWN", "D-PAD DOWN"}, Kind::D1, DOWN, 0, false, -1},
+    {{"left", "MENU LEFT", "D-PAD LEFT"}, Kind::D1, LEFT, 0, false, -1},
+    {{"right", "MENU RIGHT", "D-PAD RIGHT"}, Kind::D1, RIGHT, 0, false, -1},
+    {{"quick_turn_left", "QUICK TURN LEFT", "R STICK + QB"}, Kind::Macro, 0, 0, false, kQuickTurnLeft},
+    {{"quick_turn_right", "QUICK TURN RIGHT", "R STICK + QB"}, Kind::Macro, 0, 0, false, kQuickTurnRight},
+    {{"two_stage_turn_left", "2-STAGE QUICK TURN LEFT", "R STICK + QB 2-STAGE"}, Kind::Macro, 0, 0, false, kTwoStageTurnLeft},
+    {{"two_stage_turn_right", "2-STAGE QUICK TURN RIGHT", "R STICK + QB 2-STAGE"}, Kind::Macro, 0, 0, false, kTwoStageTurnRight},
+    {{"two_stage_boost", "2-STAGE QUICK BOOST", "QB HALF, THEN FULL"}, Kind::Macro, 0, 0, false, kTwoStageBoost},
+    {{"half_boost", "QUICK BOOST HALF PRESS", "QB HALF (HOLD)"}, Kind::Macro, 0, 0, false, kHalfBoost},
+    {{"assault_armor", "ASSAULT ARMOR", "SWITCHES + OB"}, Kind::Macro, 0, 0, false, kAssaultArmor},
 };
-constexpr size_t kControlCount = sizeof(kControls) / sizeof(kControls[0]);
+constexpr size_t kControlCount = std::size(kControls);
+
+// The MENU KEYS page: what the controls do in the game's menus.
+const ControlText kMenuText[] = {
+    {"up", "UP", "D-PAD UP"},           {"down", "DOWN", "D-PAD DOWN"},        {"left", "LEFT", "D-PAD LEFT"},
+    {"right", "RIGHT", "D-PAD RIGHT"},  {"cross", "CHOOSE", "CROSS"},          {"circle", "BACK", "CIRCLE"},
+    {"start", "START / KEY GUIDE", "START"}, {"l1", "PREVIOUS PAGE", "L1"},    {"r1", "NEXT PAGE", "R1"},
+    {"triangle", "TRIANGLE BUTTON", "TRIANGLE"}, {"square", "SQUARE BUTTON", "SQUARE"}, {"select", "SELECT BUTTON", "SELECT"},
+};
 
 // What an input code of the game's assignment (key_assign.h) presses on the pad.
 struct PadElem {
@@ -104,6 +126,12 @@ PadElem elem_of_code(u8 code) {
 // The REGULAR-A assignment: the meaning of the buttons when the game's is not known yet.
 constexpr u8 kDefaultCodes[kSlotCount] = {0x00, 0x01, 0x02, 0x03, 0x06, 0x07, 0x04, 0x05, 0x11, 0x10,
                                           0x0d, 0x0c, 0x0f, 0x0b, 0x0a, 0x0e, 0x08, 0x09, 0x13};
+
+bool mission_codes(u8 (&codes)[kSlotCount]) {
+  if (game::key_assignment(codes)) return true;
+  std::memcpy(codes, kDefaultCodes, sizeof codes);
+  return false;
+}
 
 struct KeyName {
   const char* name;
@@ -200,13 +228,13 @@ void parse_section(const acfa::Ini& ini, const char* section, std::vector<u32>* 
   for (size_t c = 0; c < kControlCount; ++c) bind[c].clear();
   for (const auto& [name, value] : ini.entries(section)) {
     size_t c = 0;
-    while (c < kControlCount && !equal_ci(name, kControls[c].name)) ++c;
+    while (c < kControlCount && !equal_ci(name, kControls[c].text.control)) ++c;
     if (c == kControlCount) {
       const bool setting = pad && std::any_of(std::begin(kPadSettings), std::end(kPadSettings), [&](const char* s) { return equal_ci(name, s); });
       if (!setting) LOG_W("input", "settings [%s]: unknown pad control '%s'", section, name.c_str());
       continue;
     }
-    bind[c] = parse_list(value, section, kControls[c].name, pad);
+    bind[c] = parse_list(value, section, kControls[c].text.control, pad);
   }
 }
 void parse_keyboard(const acfa::Ini& ini) {
@@ -245,7 +273,7 @@ void parse_gamepad(const acfa::Ini& ini) {
 }  // namespace
 
 size_t control_count() { return kControlCount; }
-const char* control_name(size_t c) { return c < kControlCount ? kControls[c].name : ""; }
+const char* control_name(size_t c) { return c < kControlCount ? kControls[c].text.control : ""; }
 
 u32 pad_code(const std::string& n) {
   for (u32 i = 0; i < kPadInputCount; ++i)
@@ -325,10 +353,10 @@ void store(acfa::Ini& ini) {
   for (size_t c = 0; c < kControlCount; ++c) {
     std::string v;
     for (u32 code : g_bind[c]) v += (v.empty() ? "" : ", ") + input_name(code);
-    ini.set("keyboard", kControls[c].name, v);
+    ini.set("keyboard", kControls[c].text.control, v);
     std::string m;
     for (u32 code : g_menu[c]) m += (m.empty() ? "" : ", ") + input_name(code);
-    if (!m.empty() || ini.get("menu", kControls[c].name)) ini.set("menu", kControls[c].name, m);
+    if (!m.empty() || ini.get("menu", kControls[c].text.control)) ini.set("menu", kControls[c].text.control, m);
   }
   ini.remove("mouse", "sensitivity");  // the earlier single setting
   ini.set("mouse", "sensitivity_x", acfa::strprintf("%.2f", g_sensitivity_x.load()));
@@ -424,7 +452,7 @@ PadOut sample(bool deliver, const PadIn* pad) {
   // game's assignment gives that action (SIMPLE / REGULAR-A / REGULAR-B / a custom KEY ASSIGN);
   // elsewhere the buttons themselves.
   u8 codes[kSlotCount];
-  if (!game::key_assignment(codes)) std::memcpy(codes, kDefaultCodes, sizeof codes);
+  mission_codes(codes);
   auto apply = [&](const PadElem& e) {
     if (!e.valid) return;
     if (e.kind == Kind::D1) o.d1 |= e.bit;
@@ -449,7 +477,7 @@ PadOut sample(bool deliver, const PadIn* pad) {
       for (u32 code : g_menu[c])
         if (down(code) && press_of(code).start) o.d1 |= START;
     if (on) {
-      PadElem e = mission && k.slot >= 0 ? action(u32(k.slot)) : PadElem{true, k.kind, k.bit, k.axis, k.positive};
+      PadElem e = mission && k.button_action() ? action(u32(k.slot)) : PadElem{true, k.kind, k.bit, k.axis, k.positive};
       apply(e);
       r2_full = r2_full || (e.valid && e.kind == Kind::D2 && e.bit == R2);
       l2_full = l2_full || (e.valid && e.kind == Kind::D2 && e.bit == L2);
@@ -541,30 +569,75 @@ PadOut sample(bool deliver, const PadIn* pad) {
   return o;
 }
 
+static bool matches(const Control& k, PadElem e) {
+  return e.valid && k.kind == e.kind && k.bit == e.bit && k.axis == e.axis && k.positive == e.positive;
+}
+
 std::string mission_button(size_t c) {
-  if (c >= kControlCount || kControls[c].kind == Kind::Macro || kControls[c].slot < 0) return "";
+  if (c >= kControlCount || !kControls[c].button_action()) return "";
   u8 codes[kSlotCount];
   if (!game::key_assignment(codes)) return "";
   PadElem e = elem_of_code(codes[kControls[c].slot]);
-  if (!e.valid) return "NONE";
-  if (e.kind == Kind::Axis) {
-    static const char* const kAxis[4][2] = {{"L STICK LEFT", "L STICK RIGHT"}, {"L STICK UP", "L STICK DOWN"},
-                                            {"R STICK LEFT", "R STICK RIGHT"}, {"R STICK UP", "R STICK DOWN"}};
-    return kAxis[e.axis][e.positive ? 1 : 0];
-  }
-  struct Name {
-    Kind kind;
-    u16 bit;
-    const char* name;
+  for (const auto& k : kControls)
+    if (matches(k, e)) return k.text.pad;
+  return "NONE";
+}
+
+std::span<const ControlText> menu_controls() { return kMenuText; }
+
+const ControlText* text_for(size_t c, bool menu) {
+  if (c >= kControlCount) return nullptr;
+  if (!menu) return &kControls[c].text;
+  for (const auto& t : kMenuText)
+    if (!std::strcmp(t.control, control_name(c))) return &t;
+  return nullptr;
+}
+
+PadDescription describe_pad(PadInput input, bool positive) {
+  u8 codes[kSlotCount];
+  bool fallback = !mission_codes(codes);
+  struct List {
+    std::string words;
+    int count = 0;
+    void add(const char* name) {
+      if (++count > 3) {
+        if (count == 4) words += " and more";
+        return;
+      }
+      if (count > 1) words += ", ";
+      words += name;
+    }
+    std::string actions() {
+      for (size_t i = 0; i < words.size(); ++i)
+        if (!std::isdigit(u8(words[i + 1]))) words[i] = char(std::tolower(u8(words[i])));
+      return words.empty() ? "nothing" : words;
+    }
+  } pad, mission, menu;
+
+  std::lock_guard lk(g_mu);
+  const int from[] = {g_lstick_from.load(), g_rstick_from.load()};
+  auto drives = [&](size_t c) {
+    const auto& k = kControls[c];
+    if (input < kPadInputCount) return std::find(g_pad[c].begin(), g_pad[c].end(), kPad + input) != g_pad[c].end();
+    if (input < kPadLeftX || input > kPadRightY || k.kind != Kind::Axis) return false;
+    int axis = int(input - kPadLeftX);
+    return from[k.axis / 2] == axis / 2 && k.axis % 2 == axis % 2 && k.positive == positive;
   };
-  static const Name kNames[] = {{Kind::D2, CROSS, "CROSS"}, {Kind::D2, CIRCLE, "CIRCLE"}, {Kind::D2, SQUARE, "SQUARE"},
-                                {Kind::D2, TRIANGLE, "TRIANGLE"}, {Kind::D2, L1, "L1"}, {Kind::D2, L2, "L2"}, {Kind::D2, R1, "R1"},
-                                {Kind::D2, R2, "R2"}, {Kind::D1, L3, "L3"}, {Kind::D1, R3, "R3"}, {Kind::D1, START, "START"},
-                                {Kind::D1, SELECT, "SELECT"}, {Kind::D1, UP, "D-PAD UP"}, {Kind::D1, DOWN, "D-PAD DOWN"},
-                                {Kind::D1, LEFT, "D-PAD LEFT"}, {Kind::D1, RIGHT, "D-PAD RIGHT"}};
-  for (const Name& n : kNames)
-    if (n.kind == e.kind && n.bit == e.bit) return n.name;
-  return "";
+  for (size_t c = 0; c < kControlCount; ++c) {
+    if (!drives(c)) continue;
+    const auto& k = kControls[c];
+    if (k.kind == Kind::Macro) {
+      mission.add(k.text.action);
+      continue;
+    }
+    pad.add(k.text.pad);
+    if (const auto* t = text_for(c, true)) menu.add(t->action);
+    // KEY ASSIGN maps actions to pad elements. Several actions can share one element.
+    for (const auto& action : kControls)
+      if (action.kind != Kind::Macro && action.slot >= 0 && matches(k, elem_of_code(codes[action.slot])))
+        mission.add(action.text.action);
+  }
+  return {pad.words, mission.actions(), menu.actions(), fallback};
 }
 
 MouseSettings mouse() {

@@ -7,6 +7,7 @@
 #include <SDL3/SDL.h>
 
 #include <algorithm>
+#include <bit>
 #include <cctype>
 #include <chrono>
 #include <cstring>
@@ -115,28 +116,87 @@ XINPUT_GAMEPAD read(SDL_Gamepad* g) {
   return p;
 }
 
+constexpr struct {
+  SDL_GamepadButton button;
+  u32 extra;
+} kExtraButtons[] = {
+    {SDL_GAMEPAD_BUTTON_GUIDE, kExtraGuide},
+    {SDL_GAMEPAD_BUTTON_MISC1, kExtraMisc1},
+    {SDL_GAMEPAD_BUTTON_RIGHT_PADDLE1, kExtraPaddle1},  // numbered as the Xbox Elite's P1-P4
+    {SDL_GAMEPAD_BUTTON_RIGHT_PADDLE2, kExtraPaddle2},
+    {SDL_GAMEPAD_BUTTON_LEFT_PADDLE1, kExtraPaddle3},
+    {SDL_GAMEPAD_BUTTON_LEFT_PADDLE2, kExtraPaddle4},
+    {SDL_GAMEPAD_BUTTON_TOUCHPAD, kExtraTouchpad},
+    {SDL_GAMEPAD_BUTTON_MISC2, kExtraMisc2},
+    {SDL_GAMEPAD_BUTTON_MISC3, kExtraMisc3},
+    {SDL_GAMEPAD_BUTTON_MISC4, kExtraMisc4},
+    {SDL_GAMEPAD_BUTTON_MISC5, kExtraMisc5},
+    {SDL_GAMEPAD_BUTTON_MISC6, kExtraMisc6},
+};
+
 u32 read_extra(SDL_Gamepad* g) {
-  static const struct {
-    SDL_GamepadButton button;
-    u32 extra;
-  } kButtons[] = {
-      {SDL_GAMEPAD_BUTTON_GUIDE, kExtraGuide},
-      {SDL_GAMEPAD_BUTTON_MISC1, kExtraMisc1},
-      {SDL_GAMEPAD_BUTTON_RIGHT_PADDLE1, kExtraPaddle1},  // numbered as the Xbox Elite's P1-P4
-      {SDL_GAMEPAD_BUTTON_RIGHT_PADDLE2, kExtraPaddle2},
-      {SDL_GAMEPAD_BUTTON_LEFT_PADDLE1, kExtraPaddle3},
-      {SDL_GAMEPAD_BUTTON_LEFT_PADDLE2, kExtraPaddle4},
-      {SDL_GAMEPAD_BUTTON_TOUCHPAD, kExtraTouchpad},
-      {SDL_GAMEPAD_BUTTON_MISC2, kExtraMisc2},
-      {SDL_GAMEPAD_BUTTON_MISC3, kExtraMisc3},
-      {SDL_GAMEPAD_BUTTON_MISC4, kExtraMisc4},
-      {SDL_GAMEPAD_BUTTON_MISC5, kExtraMisc5},
-      {SDL_GAMEPAD_BUTTON_MISC6, kExtraMisc6},
-  };
   u32 x = 0;
-  for (const auto& b : kButtons)
+  for (const auto& b : kExtraButtons)
     if (SDL_GetGamepadButton(g, b.button)) x |= b.extra;
   return x;
+}
+
+// The raw reader belongs to the selected device. Keep recency per hat direction so releasing
+// one side of a diagonal reveals the other, just like releasing one of two held buttons.
+struct Target {
+  bindings::PadInput input = bindings::kPadInputCount;
+  SDL_GamepadAxis axis = SDL_GAMEPAD_AXIS_INVALID;
+};
+struct Signal {
+  std::string name;
+  int rest = 0, last = 0;
+  u64 changed = 0;
+  Target target[2] = {};  // negative and positive halves
+};
+std::vector<Signal> g_signals;
+
+Target target_of(const SDL_GamepadBinding& b) {
+  if (b.output_type == SDL_GAMEPAD_BINDTYPE_AXIS) {
+    auto axis = b.output.axis.axis;
+    if (auto* field = SDL_GetGamepadStringForAxis(axis)) return {Setup::input_for_field(field), axis};
+  } else if (b.output_type == SDL_GAMEPAD_BINDTYPE_BUTTON) {
+    auto button = b.output.button;
+    for (auto extra : kExtraButtons)
+      if (extra.button == button) return {bindings::PadInput(bindings::kPadGuide + std::countr_zero(extra.extra))};
+    if (auto* field = SDL_GetGamepadStringForButton(button)) return {Setup::input_for_field(field)};
+  }
+  return {};
+}
+
+void watch_inputs(const RawState& raw, SDL_Gamepad* pad) {
+  g_signals.clear();
+  for (size_t i = 0; i < raw.axes.size(); ++i) g_signals.push_back({"Axis " + std::to_string(i), raw.axes[i], raw.axes[i]});
+  for (size_t i = 0; i < raw.buttons.size(); ++i) g_signals.push_back({"Button " + std::to_string(i)});
+  for (size_t i = 0; i < raw.hats.size(); ++i)
+    for (auto dir : {" up", " right", " down", " left"}) g_signals.push_back({"Hat " + std::to_string(i) + dir});
+  if (!pad) return;
+  int count = 0;
+  auto** list = SDL_GetGamepadBindings(pad, &count);
+  for (int i = 0; i < count; ++i) {
+    const auto& b = *list[i];
+    Target target = target_of(b);
+    if (b.input_type == SDL_GAMEPAD_BINDTYPE_AXIS && size_t(b.input.axis.axis) < raw.axes.size()) {
+      auto a = b.input.axis;
+      auto& s = g_signals[a.axis];
+      if (std::min(a.axis_min, a.axis_max) < 0) s.target[0] = target;
+      if (std::max(a.axis_min, a.axis_max) > 0) s.target[1] = target;
+      // A full trigger rests at its first endpoint, even on a reversed throttle.
+      bool trigger = target.input == bindings::kPadLT || target.input == bindings::kPadRT;
+      s.last = s.rest = trigger ? a.axis_min : 0;
+    } else if (b.input_type == SDL_GAMEPAD_BINDTYPE_BUTTON && size_t(b.input.button) < raw.buttons.size()) {
+      g_signals[raw.axes.size() + b.input.button].target[1] = target;
+    } else if (b.input_type == SDL_GAMEPAD_BINDTYPE_HAT && size_t(b.input.hat.hat) < raw.hats.size()) {
+      size_t start = raw.axes.size() + raw.buttons.size() + 4 * b.input.hat.hat;
+      for (int d = 0; d < 4; ++d)
+        if (b.input.hat.hat_mask == (1 << d)) g_signals[start + d].target[1] = target;
+    }
+  }
+  SDL_free(list);
 }
 
 // Restore the built-ins and replay the setups we want to keep. SDL's database is global.
@@ -198,6 +258,7 @@ void update_list() {
       }
     }
     Pad& p = g_pads[id];
+    if (g_raw && SDL_GetJoystickID(g_raw) == id) g_signals.clear();
     p.gamepad = g;
     name = SDL_GetGamepadName(g);
     p.name = name ? name : "controller";
@@ -247,6 +308,7 @@ bool change_mapping(u32 id, const std::string& mapping) {
   if (forget && !g_mappings.contains(guid)) return false;
   // Snapshots point into g_pads. Rebuild them under the same lock before any reader runs.
   auto reopen = [&] {
+    g_signals.clear();
     std::erase_if(g_pads, [&](const auto& item) {
       if (guid_for(item.first) != guid) return false;
       SDL_CloseGamepad(item.second.gamepad);
@@ -292,6 +354,7 @@ std::vector<Controller> controllers() {
 
 bool begin_setup(u32 id) {
   std::lock_guard lk(g_mu);
+  g_signals.clear();
   if (g_raw) SDL_CloseJoystick(g_raw);
   g_raw = SDL_OpenJoystick(id);
   return g_raw != nullptr;
@@ -299,8 +362,38 @@ bool begin_setup(u32 id) {
 
 void end_setup() {
   std::lock_guard lk(g_mu);
+  g_signals.clear();
   if (g_raw) SDL_CloseJoystick(g_raw);
   g_raw = nullptr;
+}
+
+LiveInput live_input(const RawState& raw) {
+  std::lock_guard lk(g_mu);
+  if (!g_raw) return {};
+  auto it = g_pads.find(SDL_GetJoystickID(g_raw));
+  auto* pad = it == g_pads.end() ? nullptr : it->second.gamepad;
+  if (g_signals.size() != raw.axes.size() + raw.buttons.size() + 4 * raw.hats.size()) watch_inputs(raw, pad);
+  static u64 serial = 0;
+  size_t index = 0;
+  const Signal* latest = nullptr;
+  auto track = [&](int value, bool axis) {
+    auto& s = g_signals[index++];
+    // Ignore small fluctuations on a held stick when deciding which input changed last.
+    if (axis && std::abs(value - s.rest) <= 5000) value = s.rest;
+    if (value != s.last && (!axis || value == s.rest || std::abs(value - s.last) >= 1024)) {
+      s.changed = ++serial;
+      s.last = value;
+    }
+    if (value != s.rest && (!latest || s.changed > latest->changed)) latest = &s;
+  };
+  for (int v : raw.axes) track(v, true);
+  for (int v : raw.buttons) track(v, false);
+  for (int v : raw.hats)
+    for (int mask : {1, 2, 4, 8}) track(v & mask, false);
+  if (!latest) return {};
+  if (!pad) return {latest->name};
+  const auto& t = latest->target[latest->last > 0];
+  return {latest->name, t.input, t.axis != SDL_GAMEPAD_AXIS_INVALID && SDL_GetGamepadAxis(pad, t.axis) > 0};
 }
 
 bool raw_state(RawState& out) {

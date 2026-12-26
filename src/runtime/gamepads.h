@@ -26,8 +26,16 @@ struct Controller {
 };
 std::vector<Controller> controllers();
 // The page keeps one raw reader open for both the live display and the questions.
+struct LiveInput {
+  std::string name;  // most recently changed input still active, empty at rest
+  bindings::PadInput input = bindings::kPadInputCount;
+  bool positive = false;  // right or down on the mapped stick
+};
 bool begin_setup(u32 id);
 bool raw_state(RawState& out);
+#ifndef _WIN32
+LiveInput live_input(const RawState& raw);
+#endif
 void end_setup();
 bool apply_mapping(u32 id, const std::string& mapping);
 bool forget_mapping(u32 id);
