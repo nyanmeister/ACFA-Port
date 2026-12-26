@@ -49,23 +49,42 @@ bool keyboard(Icons& out, u32 code, Mouse mouse) {
 
 Icon label(std::string name) { return {Kind::Label, 0, 0, false, {}, std::move(name)}; }
 
+std::optional<Control> position(PadInput input) {
+  if (input == kPadLeftY) return Control::LeftStick;
+  if (input == kPadRightY) return Control::RightStick;
+  for (size_t i = 0; i < std::size(buttons); ++i)
+    if (buttons[i].physical == input) return Control(i);
+  return std::nullopt;
+}
+
+// Axis inversion changes the travel, not the physical input. A whole axis may
+// overlap two different mission controls, in which case keep its raw picture.
+std::optional<Control> mission_position(const Setup::Input& a, const Setup::Layout& mission) {
+  std::optional<Control> result;
+  for (int i = 0; i < Setup::count; ++i) {
+    if (!mission[i].assigned() || !a.overlaps(mission[i])) continue;
+    if (result) return std::nullopt;
+    result = position(Setup::input(i));
+  }
+  return result;
+}
+
 bool controller(Icons& out, PadInput input, const Source& source) {
+  bool numbers = pictures(source.labels.style, source.choice) == Glyphs::Numbers;
   if (input >= kPadGuide && input < kPadInputCount) {
     if (!(source.extras & (1u << input))) return true;
-    if (source.setup || source.extras == ~0u) return false;
+    if ((source.setup && numbers) || source.extras == ~0u) return false;
     out.push_back(label(name_for_cap(kPad + input)));
     return true;
   }
   if (!source.setup) {
-    for (size_t i = 0; i < std::size(buttons); ++i) {
-      if (buttons[i].physical != input) continue;
-      out.push_back({Kind::Game, 0, 0, false, Control(i)});
-      if (input == kPadBack && source.labels.touchpad_back) out.push_back(label("TOUCHPAD"));
-      return true;
-    }
-    return false;
+    auto c = position(input);
+    if (!c) return false;
+    out.push_back({Kind::Game, 0, 0, false, *c});
+    if (input == kPadBack && source.labels.touchpad_back) out.push_back(label("TOUCHPAD"));
+    return true;
   }
-  const auto& layout = *source.setup;
+  const auto& layout = source.setup->menu;
   for (int i = 0; i < Setup::count; ++i) {
     if (Setup::input(i) != input) continue;
     const auto& a = layout[i];
@@ -73,6 +92,12 @@ bool controller(Icons& out, PadInput input, const Source& source) {
     if (a.index < 0) return false;
     for (const auto& other : layout)
       if (&other != &a && other.assigned() && a.overlaps(other)) return false;
+    if (!numbers) {
+      if (auto c = mission_position(a, source.setup->mission)) {
+        out.push_back({Kind::Game, 0, 0, false, *c});
+        return true;
+      }
+    }
     switch (a.kind) {
       case Setup::Kind::Button: out.push_back({Kind::Button, a.index}); break;
       case Setup::Kind::Hat:
@@ -91,7 +116,7 @@ bool controller(Icons& out, PadInput input, const Source& source) {
   return false;
 }
 
-std::string pad_name(Control c, const PadLabels& labels) {
+std::string pad_name(Control c, const PadLabels& labels, Glyphs set = Glyphs::Numbers) {
   using enum PadStyle;
   constexpr const char* ps3[] = {"UP", "DOWN", "LEFT", "RIGHT", "CIRCLE", "CROSS", "TRIANGLE", "SQUARE",
                                  "R1", "R2", "L1", "L2", "R STICK", "L STICK", "START", "SELECT", "R3", "L3"};
@@ -102,17 +127,35 @@ std::string pad_name(Control c, const PadLabels& labels) {
   static_assert(std::size(ps3) == std::size(buttons) && std::size(xbox) == std::size(ps3) && std::size(sw) == std::size(ps3));
   size_t i = size_t(c);
   auto input = buttons[i].physical;
-  if (input <= kPadY && !labels.face[input].empty()) return std::string(labels.face[input]);
-  if (labels.style == Switch) return sw[i];
-  if (labels.style == Xbox360 && c == Control::Start) return "START";
-  if (labels.style == Xbox360 && c == Control::Select) return "BACK";
-  if (labels.style == Xbox || labels.style == Xbox360) return xbox[i];
-  if (labels.style != PS3 && c == Control::Start) return "OPTIONS";
-  if (labels.style != PS3 && c == Control::Select) return labels.style == PS5 ? "CREATE" : "SHARE";
+  if (input <= kPadY && !labels.face[input].empty() &&
+      (set == Glyphs::Numbers || (set == Glyphs::Nintendo && labels.style == Switch)))
+    return std::string(labels.face[input]);
+  if (set == Glyphs::Numbers) set = pictures(labels.style);
+  if (set == Glyphs::Nintendo) return sw[i];
+  if (set == Glyphs::Xbox) {
+    if (labels.style == Xbox360 && c == Control::Start) return "START";
+    if (labels.style == Xbox360 && c == Control::Select) return "BACK";
+    return xbox[i];
+  }
+  if (labels.style == PS4 || labels.style == PS5) {
+    if (c == Control::Start) return "OPTIONS";
+    if (c == Control::Select) return labels.style == PS5 ? "CREATE" : "SHARE";
+  }
   return ps3[i];
 }
 
 }  // namespace
+
+Glyphs pictures(PadStyle style, Glyphs choice) {
+  if (choice != Glyphs::Auto) return choice;
+  using enum PadStyle;
+  switch (style) {
+    case Joystick: return Glyphs::Numbers;
+    case PS3: case PS4: case PS5: return Glyphs::PlayStation;
+    case Switch: return Glyphs::Nintendo;
+    default: return Glyphs::Xbox;
+  }
+}
 
 std::optional<Control> from_glyph(char16_t glyph) {
   if (glyph < u'a' || glyph > u'r') return std::nullopt;
@@ -140,6 +183,7 @@ Result resolve(Control control, const Source& source) {
       if (from != 0 && from != 1) return std::nullopt;
       if (!controller(out, from ? kPadRightX : kPadLeftX, source)) return std::nullopt;
       if (source.setup && !controller(out, from ? kPadRightY : kPadLeftY, source)) return std::nullopt;
+      if (out.size() == 2 && out[0].kind == Kind::Game && out[0] == out[1]) out.pop_back();
     }
     // Buttons and keys can also drive individual directions, even with stick routing off.
     constexpr std::string_view directions[2][4] = {
@@ -196,7 +240,10 @@ Icons display_row(std::u16string_view glyphs, const Source& source) {
   }
   for (auto& icon : *row) {
     switch (icon.kind) {
-      case Kind::Game: icon.key = pad_name(icon.control, source.labels); break;
+      case Kind::Game:
+        icon.glyphs = pictures(source.labels.style, source.choice);
+        icon.key = pad_name(icon.control, source.labels, icon.glyphs);
+        break;
       case Kind::Button: icon.key = std::to_string(icon.index); break;
       case Kind::Hat: if (icon.index) icon.key = std::to_string(icon.index); break;
       case Kind::Axis:

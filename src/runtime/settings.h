@@ -8,6 +8,8 @@
 
 #include "common/settings_file.h"
 
+namespace rt::keyguide { enum class Glyphs; }
+
 namespace rt::settings {
 
 // Loads (or creates/migrates) the file; notes are for the log, which may not be open yet.
@@ -55,5 +57,8 @@ struct PadMapping {
 };
 std::map<std::string, PadMapping> take_pad_mappings();
 bool save_pad_mapping(const std::string& guid, const PadMapping& pad);
+// Independent of both layouts, including when a setup is forgotten.
+keyguide::Glyphs pad_glyphs(const std::string& guid);
+bool set_pad_glyphs(const std::string& guid, keyguide::Glyphs choice);
 
 }  // namespace rt::settings

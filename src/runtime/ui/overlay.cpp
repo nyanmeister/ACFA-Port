@@ -50,7 +50,7 @@ using Clock = std::chrono::steady_clock;
 enum class Kind { Choice, Action, Slider, Binding, Buttons };
 enum Id { kFps, kMode, kMonitor, kWindow, kFsResolution, kFsRefresh, kRenderScale, kGrade, kGradeStrength,
           kMouseMode, kSensitivityX, kSensitivityY, kInvertX, kInvertY, kArenaFixes, kSkipIntro, kKeyGuide, kPadBackground, kBind, kButtons,
-          kOnlinePlay, kPlayerName, kPort, kLocalSearch, kPlayers, kOnlineStatus, kTryTest, kDevice, kSetup, kForget, kZones, kZone, kCombo };
+          kOnlinePlay, kPlayerName, kPort, kLocalSearch, kPlayers, kOnlineStatus, kTryTest, kDevice, kPictures, kSetup, kForget, kZones, kZone, kCombo };
 constexpr const char* kGrades[] = {"off", "horizon", "ember", "clarity"};
 
 struct Row {
@@ -413,6 +413,16 @@ std::vector<Row> build_rows(int page) {
     }
     if (!device) choice.options = {"NO CONTROLLERS CONNECTED"};
     choice.help = "Use Left and Right to choose a controller";
+    Row& pictures = rows.emplace_back();
+    pictures.id = kPictures;
+    pictures.label = "BUTTON PICTURES";
+    pictures.enabled = device && device->guid.find_first_not_of('0') != std::string::npos;
+    for (auto name : keyguide::glyph_names) pictures.options.push_back(upper(std::string(name)));
+    if (pictures.enabled) {
+      pictures.index = int(settings::pad_glyphs(device->guid));
+      pictures.options[0] += ": " + pictures.options[size_t(keyguide::pictures(device->style))];
+    }
+    pictures.help = "Choose how the key guide shows this controller. Pictures follow the mission layout";
     Row& setup = rows.emplace_back();
     setup.kind = Kind::Action;
     setup.id = kSetup;
@@ -546,7 +556,7 @@ std::vector<Row> build_rows(int page) {
 // Layout: a 1280x720 canvas scaled uniformly to the window (as the game's own screens are).
 constexpr float kW = 1280, kH = 720;
 constexpr float kListTop = 128, kRowH = 37, kPitch = 46, kListBottom = 580;
-constexpr float kControllerPitch = 41;  // six rows end at 370, above LIVE INPUT
+constexpr float kControllerPitch = 35, kControllerRowH = 32;  // seven rows end at 370, above LIVE INPUT
 constexpr float kRowL = 76, kRowR = 1204;
 constexpr float kButtonsY = 590;
 constexpr int kVisibleRows = int((kListBottom - kListTop + kPitch - kRowH) / kPitch);  // 10
@@ -668,7 +678,13 @@ void scan_controllers() {
   g_scan_at = Clock::now() + std::chrono::milliseconds(500);
   auto devices = pads::controllers();
   u32 id = g_devices.empty() ? 0 : g_devices[g_selected].id;
-  if (devices == g_devices && (devices.empty() || g_pad_view.reading || devices.front().guid.empty())) return;
+  if (devices == g_devices) {
+#ifndef _WIN32
+    if (devices.empty() || g_pad_view.reading) return;
+#else
+    return;
+#endif
+  }
   g_devices = std::move(devices);
   auto it = std::find_if(g_devices.begin(), g_devices.end(), [id](const auto& d) { return d.id == id; });
   if (it == g_devices.end() || !g_pad_view.reading) {
@@ -864,6 +880,10 @@ void apply_choice(Row& r, int index) {
   switch (r.id) {
     case kDevice:
       select_device(index);
+      break;
+    case kPictures:
+      if (!settings::set_pad_glyphs(g_devices[g_selected].guid, keyguide::Glyphs(index)))
+        toast("COULD NOT SAVE BUTTON PICTURES");
       break;
     case kFps: {
       const auto& choices = acfa::settings::fps_choices();
@@ -1228,7 +1248,7 @@ Hit hit_test(int px, int py) {
   if (x < kRowL || x >= kRowR || y < kListTop) return h;
   float pitch = g_page == kControllersPage ? kControllerPitch : kPitch;
   int vis = int((y - kListTop) / pitch);
-  if (vis >= kVisibleRows || y - kListTop - vis * pitch >= kRowH) return h;
+  if (vis >= kVisibleRows || y - kListTop - vis * pitch >= (g_page == kControllersPage ? kControllerRowH : kRowH)) return h;
   int i = g_scroll + vis;
   if (i >= list_rows()) return h;
   h.index = i;
@@ -1803,6 +1823,18 @@ void fill_rect(float x0, float y0, float x1, float y1) { g_gfx.dc->FillRectangle
 
 void stroke_rect(float x0, float y0, float x1, float y1) { g_gfx.dc->DrawRectangle(D2D1::RectF(x0, y0, x1, y1), g_gfx.brush, 1.0f); }
 
+void smooth_edges(bool on) {
+  g_gfx.dc->SetAntialiasMode(on ? D2D1_ANTIALIAS_MODE_PER_PRIMITIVE : D2D1_ANTIALIAS_MODE_ALIASED);
+}
+
+void rounded_fill(float x0, float y0, float x1, float y1, float radius) {
+  g_gfx.dc->FillRoundedRectangle(D2D1::RoundedRect(D2D1::RectF(x0, y0, x1, y1), radius, radius), g_gfx.brush);
+}
+
+void segment(float x0, float y0, float x1, float y1, float weight) {
+  g_gfx.dc->DrawLine({x0, y0}, {x1, y1}, g_gfx.brush, weight);
+}
+
 void text(const std::string& s, Font* f, float x0, float y0, float x1, float y1, float g) {
   color_rgba(g, g, g, 1);
   std::wstring w = widen(s);
@@ -1847,7 +1879,7 @@ void guide_text(const std::string& s, Font* f, const Box& box) { wtext(wide(s), 
 
 void line(float x0, float y0, float x1, float y1, float g) {
   color_rgba(g, g, g, 1);
-  g_gfx.dc->DrawLine({x0, y0}, {x1, y1}, g_gfx.brush, 1.0f);
+  segment(x0, y0, x1, y1, 1);
 }
 
 void selected_fill(float x0, float y0, float x1, float y1) {
@@ -2054,12 +2086,31 @@ void wtext(const std::wstring& w, Font* f, const Box& b, float g) {
   layout_text(std::string(u.begin(), u.end()), f, b, g, false);
 }
 
-void line(float x0, float y0, float x1, float y1, float g) {
-  color_rgba(g, g, g, 1);
+void smooth_edges(bool on) {
+  cairo_set_antialias(g_gfx.cr, on ? CAIRO_ANTIALIAS_DEFAULT : CAIRO_ANTIALIAS_NONE);
+}
+
+void rounded_fill(float x0, float y0, float x1, float y1, float radius) {
+  constexpr double quarter = 1.5707963267948966;
+  auto* cr = g_gfx.cr;
+  cairo_new_sub_path(cr);
+  cairo_arc(cr, x1 - radius, y0 + radius, radius, -quarter, 0);
+  cairo_arc(cr, x1 - radius, y1 - radius, radius, 0, quarter);
+  cairo_arc(cr, x0 + radius, y1 - radius, radius, quarter, 2 * quarter);
+  cairo_arc(cr, x0 + radius, y0 + radius, radius, 2 * quarter, 3 * quarter);
+  cairo_fill(cr);
+}
+
+void segment(float x0, float y0, float x1, float y1, float weight) {
   cairo_move_to(g_gfx.cr, x0, y0);
   cairo_line_to(g_gfx.cr, x1, y1);
-  cairo_set_line_width(g_gfx.cr, 1.0);
+  cairo_set_line_width(g_gfx.cr, weight);
   cairo_stroke(g_gfx.cr);
+}
+
+void line(float x0, float y0, float x1, float y1, float g) {
+  color_rgba(g, g, g, 1);
+  segment(x0, y0, x1, y1, 1);
 }
 
 void selected_fill(float x0, float y0, float x1, float y1) {
@@ -2347,8 +2398,30 @@ int arrow_mask(const keyguide::Icon& icon) {
   return 0;
 }
 
+enum class Picture { None, Face, Cap, Pill, Stick, Press, Dpad };
+
+Picture picture(const keyguide::Icon& icon) {
+  if (icon.kind != keyguide::Kind::Game || icon.glyphs == keyguide::Glyphs::Numbers) return Picture::None;
+  using enum keyguide::Control;
+  switch (icon.control) {
+    case Circle: case Cross: case Square: case Triangle: return Picture::Face;
+    case L1: case R1: case L2: case R2: return Picture::Cap;
+    case Start: case Select: return Picture::Pill;
+    case LeftStick: case RightStick: return Picture::Stick;
+    case L3: case R3: return Picture::Press;
+    default: return Picture::Dpad;
+  }
+}
+
 float icon_width(const keyguide::Icon& icon) {
   using enum keyguide::Kind;
+  switch (picture(icon)) {
+    case Picture::Face: case Picture::Stick: case Picture::Dpad: return 22;
+    case Picture::Press: return 36;
+    case Picture::Cap: return 34;
+    case Picture::Pill: return std::max(30.f, text_width(icon.key, g_gfx.cap) + 16);
+    case Picture::None: break;
+  }
   if (icon.kind == MouseButton || icon.kind == Wheel) return 22;
   if (icon.kind == Dash) return 20;
   if (arrow_mask(icon)) return 23 + (icon.kind == Hat && icon.index ? text_width(icon.key, g_gfx.cap) + 2 : 0);
@@ -2399,9 +2472,114 @@ void guide_mouse(float x, float y, const keyguide::Icon& icon) {
   }
 }
 
+void disc(float x, float y, float radius) {
+  rounded_fill(x - radius, y - radius, x + radius, y + radius, radius);
+}
+
+void face_color(const keyguide::Icon& icon) {
+  using enum keyguide::Control;
+  bool xbox = icon.glyphs == keyguide::Glyphs::Xbox;
+  if (icon.glyphs == keyguide::Glyphs::Nintendo) color(0.88f);
+  else if (icon.control == Circle) color_rgba(1, 0.52f, 0.51f, 1);
+  else if (icon.control == (xbox ? Cross : Triangle)) color_rgba(0.54f, 0.91f, 0.68f, 1);
+  else if (icon.control == (xbox ? Square : Cross)) color_rgba(0.48f, 0.76f, 1, 1);
+  else if (xbox) color_rgba(1, 0.85f, 0.42f, 1);
+  else color_rgba(1, 0.63f, 0.83f, 1);
+}
+
+void guide_face(const keyguide::Icon& icon, float x, float y) {
+  using enum keyguide::Control;
+  bool xbox = icon.glyphs == keyguide::Glyphs::Xbox;
+  face_color(icon);
+  disc(x, y, 11);
+  if (!xbox) {
+    color(0.12f);
+    disc(x, y, 9.5f);
+  }
+  if (icon.glyphs == keyguide::Glyphs::PlayStation) {
+    face_color(icon);
+    if (icon.control == Circle) {
+      disc(x, y, 6.5f);
+      color(0.12f);
+      disc(x, y, 4.5f);
+    } else if (icon.control == Square) {
+      fill_rect(x - 5, y - 5, x + 5, y + 5);
+      color(0.12f);
+      fill_rect(x - 3, y - 3, x + 3, y + 3);
+    } else if (icon.control == Cross) {
+      segment(x - 5, y - 5, x + 5, y + 5, 2.3f);
+      segment(x + 5, y - 5, x - 5, y + 5, 2.3f);
+    } else {
+      segment(x - 6, y + 5, x, y - 6.5f, 2);
+      segment(x + 6, y + 5, x, y - 6.5f, 2);
+      segment(x - 6.5f, y + 4, x + 6.5f, y + 4, 2);
+    }
+    return;
+  }
+  text(icon.key, g_gfx.cap, x - 9, y - 11, x + 9, y + 11, xbox ? 0.08f : 0.95f);
+}
+
+void guide_cap(const keyguide::Icon& icon, float x, float y, float width, bool pill) {
+  float radius = pill ? 11.f : 5.f;
+  color(0.84f);
+  rounded_fill(x, y - 11, x + width, y + 11, radius);
+  color(0.15f);
+  rounded_fill(x + 1.5f, y - 9.5f, x + width - 1.5f, y + 9.5f, radius - 1.5f);
+  if (pill && icon.glyphs == keyguide::Glyphs::Nintendo) {
+    float mid = x + width / 2;
+    color(0.95f);
+    fill_rect(mid - 6, y - 1, mid + 6, y + 1);
+    if (icon.control == keyguide::Control::Start) fill_rect(mid - 1, y - 6, mid + 1, y + 6);
+    return;
+  }
+  text(icon.key, g_gfx.cap, x + 2, y - 11, x + width - 2, y + 11, 0.95f);
+}
+
+void guide_stick(keyguide::Control control, float x, float y, bool press) {
+  using enum keyguide::Control;
+  color(0.82f);
+  disc(x, y, 11);
+  color(0.12f);
+  disc(x, y, 9.5f);
+  color(0.29f);
+  disc(x, y, 8);
+  text(control == LeftStick || control == L3 ? "L" : "R", g_gfx.cap, x - 9, y - 11, x + 9, y + 11, 1);
+  if (press) {
+    x += 2;
+    color(0.95f);
+    fill_rect(x + 16, y - 8, x + 18, y + 2);
+    segment(x + 12.5f, y - 2, x + 17.5f, y + 3, 2);
+    segment(x + 21.5f, y - 2, x + 16.5f, y + 3, 2);
+    fill_rect(x + 12, y + 5, x + 22, y + 7);
+  }
+}
+
+void guide_dpad(keyguide::Control control, float x, float y) {
+  using enum keyguide::Control;
+  color(0.42f);
+  rounded_fill(x - 4, y - 11, x + 4, y + 11, 2);
+  rounded_fill(x - 11, y - 4, x + 11, y + 4, 2);
+  float dx = control == Left ? -7 : control == Right ? 7 : 0;
+  float dy = control == Up ? -7 : control == Down ? 7 : 0;
+  color(1);
+  rounded_fill(x + dx - 4, y + dy - 4, x + dx + 4, y + dy + 4, 1.5f);
+}
+
 void draw_icon(const keyguide::Icon& icon, float x, float y, float width) {
   using enum keyguide::Kind;
   float mid = x + width / 2;
+  if (auto shape = picture(icon); shape != Picture::None) {
+    smooth_edges(true);
+    switch (shape) {
+      case Picture::Face: guide_face(icon, mid, y); break;
+      case Picture::Cap: case Picture::Pill: guide_cap(icon, x, y, width, shape == Picture::Pill); break;
+      case Picture::Stick: case Picture::Press: guide_stick(icon.control, x + 11, y, shape == Picture::Press); break;
+      case Picture::Dpad: guide_dpad(icon.control, mid, y); break;
+      case Picture::None: break;
+    }
+    smooth_edges(false);
+    return;
+  }
   if (icon.kind == MouseButton || icon.kind == Wheel) return guide_mouse(mid, y, icon);
   if (icon.kind == Dash) {
     color(0.45f);
@@ -2499,7 +2677,8 @@ void draw(const Snapshot& s, u32 w, u32 h) {
   for (int v = 0; !setup && v < kVisibleRows && s.scroll + v < n; ++v) {
     int i = s.scroll + v;
     const Row& r = s.rows[size_t(i)];
-    float y0 = kListTop + float(v) * (s.page == kControllersPage ? kControllerPitch : kPitch), y1 = y0 + kRowH, ym = (y0 + y1) / 2;
+    float y0 = kListTop + float(v) * (s.page == kControllersPage ? kControllerPitch : kPitch);
+    float y1 = y0 + (s.page == kControllersPage ? kControllerRowH : kRowH), ym = (y0 + y1) / 2;
     bool focused = i == s.focus;
     bool bind = r.kind == Kind::Binding;
     float divider = bind || (s.page == kControllersPage && r.kind == Kind::Action) ? kBindDivider : 332;

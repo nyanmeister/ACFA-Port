@@ -405,6 +405,11 @@ Ini load_or_create(const std::filesystem::path& file, std::vector<std::string>* 
     ini.add_line("gamepad", menu_note);
     changed = true;
   }
+  constexpr auto glyph_note = "# BUTTON PICTURES: glyphs.<guid> = auto | playstation | xbox | nintendo | numbers";
+  if (ini.text().find(glyph_note) == std::string::npos) {
+    ini.add_line("gamepad", glyph_note);
+    changed = true;
+  }
   if (changed) {
     try {
       ini.save(file);

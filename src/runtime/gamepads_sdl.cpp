@@ -42,11 +42,11 @@ struct Pad {
   keyguide::Activity activity;
   RawState signals;
   std::vector<int> button_axes;
-  std::optional<Setup::Layout> guide;
+  std::optional<keyguide::SetupLayouts> guide;
   keyguide::PadLabels labels;
   bool guide_known = true;
   u32 extras = 0;  // available buttons in PadInput bits
-  std::string name;
+  std::string name, guid;
   XINPUT_GAMEPAD first{};  // the state when it was found
   XINPUT_GAMEPAD last{};
   u32 extra_first = 0, extra_last = 0;  // the buttons beyond XInput's (gamepads.h Extra)
@@ -64,6 +64,7 @@ Clock::time_point g_snap_at;
 std::string g_in_use;  // the controllers in use, as last logged
 SDL_Joystick* g_raw = nullptr;
 std::map<std::string, std::string> g_mappings, g_menus;
+std::map<std::string, keyguide::PadStyle> g_original;
 bool g_snap_menus = false;
 
 std::string guid_for(SDL_JoystickID id) {
@@ -145,20 +146,27 @@ std::string mapping_for(u32 id, const std::string& guid) {
   return result;
 }
 
-keyguide::PadLabels button_labels(SDL_Gamepad* pad) {
+keyguide::PadStyle pad_style(u32 id, const std::string& guid) {
   using enum keyguide::PadStyle;
-  keyguide::PadLabels labels;
-  switch (SDL_GetGamepadType(pad)) {
-    case SDL_GAMEPAD_TYPE_XBOX360: labels.style = Xbox360; break;
-    case SDL_GAMEPAD_TYPE_PS3: labels.style = PS3; break;
-    case SDL_GAMEPAD_TYPE_PS4: labels.style = PS4; break;
-    case SDL_GAMEPAD_TYPE_PS5: labels.style = PS5; break;
+  if (auto it = g_original.find(guid); it != g_original.end()) return it->second;
+  if (!SDL_IsGamepad(id)) return Joystick;
+  switch (SDL_GetGamepadTypeForID(id)) {
+    case SDL_GAMEPAD_TYPE_STANDARD: return Standard;
+    case SDL_GAMEPAD_TYPE_XBOXONE: return Xbox;
+    case SDL_GAMEPAD_TYPE_XBOX360: return Xbox360;
+    case SDL_GAMEPAD_TYPE_PS3: return PS3;
+    case SDL_GAMEPAD_TYPE_PS4: return PS4;
+    case SDL_GAMEPAD_TYPE_PS5: return PS5;
     case SDL_GAMEPAD_TYPE_NINTENDO_SWITCH_PRO:
     case SDL_GAMEPAD_TYPE_NINTENDO_SWITCH_JOYCON_LEFT:
     case SDL_GAMEPAD_TYPE_NINTENDO_SWITCH_JOYCON_RIGHT:
-    case SDL_GAMEPAD_TYPE_NINTENDO_SWITCH_JOYCON_PAIR: labels.style = Switch; break;
-    default: break;
+    case SDL_GAMEPAD_TYPE_NINTENDO_SWITCH_JOYCON_PAIR: return Switch;
+    default: return Unknown;
   }
+}
+
+keyguide::PadLabels button_labels(SDL_Gamepad* pad, keyguide::PadStyle style) {
+  keyguide::PadLabels labels{style};
   for (size_t i = 0; i < labels.face.size(); ++i) {
     switch (SDL_GetGamepadButtonLabel(pad, kButtons[i].button)) {
       case SDL_GAMEPAD_BUTTON_LABEL_A: labels.face[i] = "A"; break;
@@ -180,7 +188,7 @@ void configure_menu(Pad& pad, u32 id, const std::string& guid) {
   pad.menu.clear();
   pad.guard = {};
   pad.activity = {};
-  pad.labels = button_labels(pad.gamepad);
+  pad.labels = button_labels(pad.gamepad, pad_style(id, guid));
   pad.button_axes.clear();
   auto* joystick = SDL_GetGamepadJoystick(pad.gamepad);
   int buttons = SDL_GetNumJoystickButtons(joystick), hats = SDL_GetNumJoystickHats(joystick), axes = SDL_GetNumJoystickAxes(joystick);
@@ -222,7 +230,7 @@ void configure_menu(Pad& pad, u32 id, const std::string& guid) {
     if (button && axis && a.assigned()) watch_axis(a.index);
     pad.menu.push_back({i, a, button});
   }
-  pad.guide = menu;
+  pad.guide = {menu, setup.mission()};
 }
 
 void note_activity(Pad& pad, u32 id, const XINPUT_GAMEPAD& state) {
@@ -373,9 +381,10 @@ bool reload() {
 // Opens new controllers and closes gone ones.
 void update_list() {
   static bool loaded = false;  // protected by g_mu, after SDL initialization
+  static std::map<std::string, std::string> pending;
   if (!loaded) {
     for (const auto& [guid, pad] : settings::take_pad_mappings()) {
-      if (!pad.mapping.empty() && add_mapping(guid, pad.mapping)) g_mappings[guid] = pad.mapping;
+      if (!pad.mapping.empty()) pending[guid] = pad.mapping;
       if (!pad.menu.empty()) {
         auto menu = Setup({}, guid, {}, pad.menu).menu_fields();
         if (!menu.empty()) g_menus[guid] = menu;
@@ -385,7 +394,9 @@ void update_list() {
     loaded = true;
   }
   int n = 0;
-  SDL_JoystickID* ids = SDL_GetGamepads(&n);
+  // SDL can build a layout when a device connects. Check before installing the
+  // saved mapping, which makes even a bare joystick look like a standard gamepad.
+  SDL_JoystickID* ids = pending.empty() ? SDL_GetGamepads(&n) : SDL_GetJoysticks(&n);
   if (!ids) return;
   std::vector<SDL_JoystickID> now(ids, ids + n);
   SDL_free(ids);
@@ -401,6 +412,14 @@ void update_list() {
   }
   for (SDL_JoystickID id : now) {
     if (g_pads.count(id) || g_ignored.count(id)) continue;
+    if (!pending.empty()) {
+      auto guid = guid_for(id);
+      if (auto item = pending.extract(guid)) {
+        g_original[guid] = pad_style(id, guid);
+        if (add_mapping(guid, item.mapped())) g_mappings.insert(std::move(item));
+      }
+    }
+    if (!SDL_IsGamepad(id)) continue;
     const char* name = SDL_GetGamepadNameForID(id);
     if (ignored(name) || ignored(SDL_GetJoystickNameForID(id))) {
       g_ignored.insert(id);
@@ -428,6 +447,7 @@ void update_list() {
     Pad& p = g_pads[id];
     if (g_raw && SDL_GetJoystickID(g_raw) == id) g_signals.clear();
     p.gamepad = g;
+    p.guid = guid;
     for (auto b : kExtraButtons)
       if (SDL_GamepadHasButton(g, b.button)) p.extras |= b.extra << bindings::kPadGuide;
     configure_menu(p, id, guid);
@@ -518,6 +538,7 @@ bool change_mapping(u32 id, const Setup* setup, const std::string& name) {
     g_snap_at = {};
     refresh();
   };
+  if (!next.mapping.empty()) g_original[guid] = pad_style(id, guid);
   remember(next);
   if (next.mapping.empty() ? reload() : add_mapping(guid, next.mapping)) {
     reopen();
@@ -542,7 +563,8 @@ std::vector<Controller> controllers() {
     auto guid = guid_for(id);
     const char* name = SDL_GetJoystickNameForID(id);
     result.push_back({id, name ? name : "Controller", guid, g_pads.contains(id),
-                      g_ignored.contains(id) || ignored(name), g_mappings.contains(guid) || g_menus.contains(guid)});
+                      g_ignored.contains(id) || ignored(name), g_mappings.contains(guid) || g_menus.contains(guid),
+                      pad_style(id, guid)});
   }
   SDL_free(ids);
   return result;
@@ -554,6 +576,7 @@ bool guide_layout(keyguide::Source& source) {
   if (it == g_pads.end() || !it->second.guide_known) return false;
   source.setup = it->second.guide;
   source.labels = it->second.labels;
+  source.choice = settings::pad_glyphs(it->second.guid);
   source.extras = it->second.extras;
   return true;
 }

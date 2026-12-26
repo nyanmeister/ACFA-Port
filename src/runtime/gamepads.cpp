@@ -36,6 +36,7 @@
 #include "runtime/input.h"
 #include "runtime/key_guide.h"
 #include "runtime/log.h"
+#include "runtime/settings.h"
 
 namespace rt::pads {
 namespace {
@@ -93,6 +94,7 @@ struct GuideInput {
 
 struct Device {
   GuideInput guide;
+  std::string guid;
   std::wstring path;
   Model model = Model::DualSense;
   bool bluetooth = false;
@@ -175,6 +177,7 @@ std::unique_ptr<Device> open_device(const std::wstring& path, bool* other) {
     return nullptr;
   }
   auto d = std::make_unique<Device>();
+  d->guid = acfa::strprintf("hid-%04x-%04x", unsigned(a.VendorID), unsigned(a.ProductID));
   d->path = path;
   d->model = k->model;
   d->name = k->name;
@@ -267,6 +270,7 @@ void start_watcher() {
 // ---- the slots ----
 struct Entry {
   u32 id = 0;
+  std::string guid;
   keyguide::PadStyle style = keyguide::PadStyle::Xbox;
   XINPUT_STATE st{};
   int xindex = -1;      // XInput user index, -1 for a PlayStation controller
@@ -298,6 +302,8 @@ void refresh() {
     bool was = g_x_on[i];
     g_x_on[i] = g_xget(i, &e.st) == ERROR_SUCCESS;
     if (g_x_on[i]) {
+      // XInput exposes a user slot, with no persistent hardware identifier.
+      e.guid = "xinput-" + std::to_string(e.id);
       if (!was) {
         g_x_guide[i] = {};
         g_x_first[i] = e.st.dwPacketNumber;
@@ -322,6 +328,7 @@ void refresh() {
     if (!d->have) continue;
     Entry e;
     e.id = u32(4 + d->order);
+    e.guid = d->guid;
     e.style = d->model == Model::DualShock4 ? keyguide::PadStyle::PS4 : keyguide::PadStyle::PS5;
     e.st.dwPacketNumber = d->packet;
     e.st.Gamepad = d->pad;
@@ -401,7 +408,7 @@ std::vector<Controller> controllers() {
   for (const Entry& e : g_snap) {
     std::string name = e.name;
     if (e.xindex >= 0) name += " " + std::to_string(e.xindex + 1);
-    result.push_back({e.id, name, {}, true, false, false});
+    result.push_back({e.id, name, e.guid, true, false, false, e.style});
   }
   return result;
 }
@@ -411,6 +418,7 @@ bool guide_layout(keyguide::Source& source) {
   for (const Entry& e : g_snap) {
     if (e.id != source.device) continue;
     source.labels.style = e.style;
+    source.choice = settings::pad_glyphs(e.guid);
     source.labels.touchpad_back = e.xindex < 0;
     source.extras = 0;
     return true;

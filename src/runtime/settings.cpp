@@ -9,6 +9,7 @@
 #include "runtime/config.h"
 #include "runtime/gpu/d3d11_device.h"
 #include "runtime/gpu/window.h"
+#include "runtime/key_guide.h"
 #include "runtime/log.h"
 
 namespace rt::settings {
@@ -23,6 +24,7 @@ acfa::settings::Display g_display;
 acfa::settings::Game g_game;
 acfa::settings::Online g_online;
 std::map<std::string, PadMapping> g_pad_mappings;
+std::map<std::string, keyguide::Glyphs> g_glyphs;
 Mode g_last_full = Mode::Borderless;  // what F11 / Alt+Enter switch to from a window
 
 // Re-reads the file (it may have been edited since), changes the given values and saves it.
@@ -52,10 +54,15 @@ void init(const std::string& file, std::vector<std::string>* notes) {
   g_online = acfa::settings::read_online(ini);
   // The bindings reader expects PS3 controls. Take the device mappings out of its copy.
   g_pad_mappings.clear();
+  g_glyphs.clear();
   for (const auto& [key, value] : ini.entries("gamepad")) {
     if (key.starts_with("mapping.")) g_pad_mappings[key.substr(8)].mapping = value;
     else if (key.starts_with("menu.")) g_pad_mappings[key.substr(5)].menu = value;
-    else continue;
+    else if (key.starts_with("glyphs.")) {
+      auto it = std::ranges::find(keyguide::glyph_names, value);
+      if (it == std::end(keyguide::glyph_names)) LOG_W("settings", "ignoring invalid [gamepad] %s", key.c_str());
+      else g_glyphs[key.substr(7)] = keyguide::Glyphs(it - keyguide::glyph_names);
+    } else continue;
     ini.remove("gamepad", key);
   }
   bindings::load(ini);
@@ -123,6 +130,22 @@ bool save_pad_mapping(const std::string& guid, const PadMapping& pad) {
     if (pad.menu.empty()) ini.remove("gamepad", "menu." + guid);
     else ini.set("gamepad", "menu." + guid, pad.menu);
   });
+}
+
+keyguide::Glyphs pad_glyphs(const std::string& guid) {
+  std::lock_guard lk(g_mu);
+  auto it = g_glyphs.find(guid);
+  return it == g_glyphs.end() ? keyguide::Glyphs::Auto : it->second;
+}
+
+bool set_pad_glyphs(const std::string& guid, keyguide::Glyphs choice) {
+  std::lock_guard lk(g_mu);
+  if (guid.empty() || size_t(choice) >= std::size(keyguide::glyph_names)) return false;
+  if (!update_file([&](acfa::Ini& ini) {
+    ini.set("gamepad", "glyphs." + guid, std::string(keyguide::glyph_names[size_t(choice)]));
+  })) return false;
+  g_glyphs[guid] = choice;
+  return true;
 }
 
 bool set_deadzone(size_t axis, int percent) {

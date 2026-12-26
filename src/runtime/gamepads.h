@@ -12,9 +12,7 @@
 #include <optional>
 
 #include "common/bytes.h"
-#include "runtime/pad_setup.h"
-
-namespace rt::keyguide { struct Source; }
+#include "runtime/key_guide.h"
 
 namespace rt::pads {
 
@@ -36,6 +34,7 @@ struct Controller {
   u32 id;
   std::string name, guid;
   bool mapped, ignored, saved;
+  keyguide::PadStyle style;
   bool operator==(const Controller&) const = default;
 };
 std::vector<Controller> controllers();

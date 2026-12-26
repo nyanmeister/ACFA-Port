@@ -83,6 +83,10 @@ Set **START + SELECT** to **OFF** (`[gamepad] settings_combo = off`) to remove t
 
 Use Left and Right, the D-pad or the mouse. Move the stick to test it. On Linux the white marker shows the raw position, even inside the shaded dead zone. Use **BACK** or Esc to return. The values are saved in `[gamepad]` as `deadzone.leftx`, `deadzone.lefty`, `deadzone.rightx`, `deadzone.righty`, `deadzone.l2` and `deadzone.r2` (for example `deadzone.leftx = 12`).
 
+Choose a **DEVICE**, then use Left and Right on **BUTTON PICTURES** to change the key guide for that controller. **AUTO** shows which set it picked, for example **AUTO: XBOX**. The change takes effect right away and leaves the controls alone. **FORGET THIS SETUP** keeps your picture choice.
+
+In `settings.ini`, under `[gamepad]`, set `glyphs.<guid>` to `auto`, `playstation`, `xbox`, `nintendo` or `numbers`. On Linux, controllers with the same GUID share the choice. On Windows, XInput remembers it by player slot (for example `glyphs.xinput-1 = xbox`) and PlayStation controllers by USB vendor and product ID (for example `glyphs.hid-054c-0ce6 = playstation`).
+
 On Linux you can also set up a joystick or change a controller's layout. **LIVE INPUT** outlines assigned inputs and fills held ones. During setup the outlines follow your answers. Red means you are holding an input already assigned to another control.
 
 1. Choose **DEVICE** with Left and Right. **LIVE INPUT** shows the last button, hat direction or axis you moved that is still active. It shows what that input does with the current setup, or “not set up” for an unmapped input. Page Up and Page Down show more inputs on large devices.
@@ -133,7 +137,11 @@ All keys can be changed in game under **SYSTEM > PC SETTINGS**, which also shows
 
 ## Key guide
 
-Press **START** (Tab by default) to see the controls for the current menu. The **KEY GUIDE** and the strip at the top right follow the last device you used, even with the guide open. They show keys and mouse buttons, gamepad labels or the button numbers, hats and axes you set up under **CONTROLLERS**. A dash means nothing is bound.
+Press **START** (Tab by default) to see the controls for the current menu. The **KEY GUIDE** and the strip at the top right follow the last device you used, even with the guide open. They show keys, mouse buttons or controller pictures. A dash means nothing is bound.
+
+**CONTROLLERS > BUTTON PICTURES** defaults to **AUTO**. PlayStation pads get PlayStation shapes, Xbox pads get Xbox letters, and Switch Pro controllers and Joy-Cons get Nintendo letters. Other gamepads use Xbox pictures. A joystick that needs a setup to work gets **NUMBERS**, which shows button numbers, hat directions and axes. On a gamepad without a saved setup, **NUMBERS** shows button names.
+
+Pictures follow the positions you set **IN A MISSION**, even when you use a button for something else **IN MENUS**. For example, if button 1 is CROSS and button 6 is R2 in missions, and you choose button 6 for CROSS in menus, **Enter** shows **RT** with Xbox pictures. An input with no mission position keeps its number, hat direction or axis.
 
 Under **SYSTEM > PC SETTINGS > GAME > KEY GUIDE**, choose **YOUR INPUTS** (the default) or **PS3 BUTTONS** (`key_guide = false` under `[game]` in `settings.ini`). Each guide changes the next time the game fills it. Reopen the panel or change menus to refresh the strip.
 

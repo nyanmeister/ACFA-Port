@@ -139,7 +139,8 @@ void joystick() {
               "a:b6,");
   CHECK(setup.done());
   auto s = load(defaults(), 42);
-  s.setup = setup.menu_layout();
+  s.labels.style = PadStyle::Joystick;
+  s.setup = {setup.menu_layout(), setup.mission()};
   CHECK(resolve(Cross, s) == Icons{{Kind::Button, 6}});
   CHECK(resolve(Triangle, s) == Icons{});
   CHECK(resolve(Square, s) == Icons{});  // b6 taken by Cross
@@ -162,12 +163,84 @@ void joystick() {
   ini.set("gamepad", "lstick", "none");
   ini.set("gamepad", "lstick_up", "A");
   s = load(ini, 42);
-  s.setup = setup.menu_layout();
+  s.labels.style = PadStyle::Joystick;
+  s.setup = {setup.menu_layout(), setup.mission()};
   CHECK(resolve(Cross, s) == Icons{{Kind::Button, 2}, {Kind::Hat, 1, 8}});
   CHECK(resolve(RightStick, s) == Icons{{Kind::Axis, 4, 0, true}, {Kind::Axis, 2}});
   CHECK(resolve(LeftStick, s) == Icons{{Kind::Button, 6}});
-  s.setup = Setup({}, guid, guid + ",Stick,a:b1,b:b1,").menu_layout();
+  s.setup->menu = Setup({}, guid, guid + ",Stick,a:b1,b:b1,").menu_layout();
   CHECK(!resolve(Circle, s));
+}
+
+void pictures_for_pads() {
+  using enum PadStyle;
+  CHECK(pictures(PS3) == Glyphs::PlayStation);
+  CHECK(pictures(PS4) == Glyphs::PlayStation);
+  CHECK(pictures(PS5) == Glyphs::PlayStation);
+  CHECK(pictures(Xbox360) == Glyphs::Xbox);
+  CHECK(pictures(Xbox) == Glyphs::Xbox);
+  CHECK(pictures(Switch) == Glyphs::Nintendo);
+  CHECK(pictures(Standard) == Glyphs::Xbox);
+  CHECK(pictures(Unknown) == Glyphs::Xbox);
+  CHECK(pictures(Joystick) == Glyphs::Numbers);
+  CHECK(pictures(PS5, Glyphs::Nintendo) == Glyphs::Nintendo);
+  CHECK(pictures(Joystick, Glyphs::PlayStation) == Glyphs::PlayStation);
+
+  auto s = load(defaults(), 9);
+  s.extras = 0;
+  auto pills = [&](PadStyle style, const char* start, const char* select) {
+    s.labels.style = style;
+    auto row = display_row(u"op", s);
+    CHECK(row.size() == 2 && row[0].key == start && row[1].key == select);
+  };
+  pills(PS3, "START", "SELECT");
+  pills(PS4, "OPTIONS", "SHARE");
+  pills(PS5, "OPTIONS", "CREATE");
+  pills(Xbox360, "START", "BACK");
+  pills(Xbox, "MENU", "VIEW");
+  pills(Switch, "+", "-");
+  s.labels.face = {"B", "A", "Y", "X"};
+  auto east = display_row(u"e", s).at(0);
+  CHECK(east.key == "A" && east.glyphs == Glyphs::Nintendo);
+  s.choice = Glyphs::Xbox;
+  CHECK(display_row(u"e", s).at(0).key == "B");
+  s.choice = Glyphs::Numbers;
+  east = display_row(u"e", s).at(0);
+  CHECK(east.key == "A" && east.glyphs == Glyphs::Numbers);
+
+  const std::string guid = "030000004f04000008b1000010010000";
+  Setup setup({}, guid, guid + ",Stick,a:b1,righttrigger:b6,dpdown:h0.4,dpup:h0.1,"
+              "lefttrigger:-a3~,leftshoulder:+a3,rightx:a4,righty:a2,",
+              "a:b6,b:b7,x:h0.4,y:-a3,leftx:a4~,lefty:a2,");
+  s.setup = {setup.menu_layout(), setup.mission()};
+  s.labels = {Joystick};
+  s.choice = Glyphs::Xbox;
+  auto row = display_row(u"fehgn", s);
+  CHECK(row.size() == 5);
+  CHECK(row[0].kind == Kind::Game && row[0].control == R2 && row[0].key == "RT" && row[0].glyphs == Glyphs::Xbox);
+  CHECK(row[1].kind == Kind::Button && row[1].key == "7");
+  CHECK(row[2].kind == Kind::Game && row[2].control == Down);
+  CHECK(row[3].kind == Kind::Game && row[3].control == L2 && row[3].key == "LT");
+  CHECK(row[4].kind == Kind::Game && row[4].control == RightStick);
+  s.choice = Glyphs::Numbers;
+  CHECK(resolve(Cross, s) == Icons{{Kind::Button, 6}});
+  CHECK(resolve(Square, s) == Icons{{Kind::Hat, 0, 4}});
+  s.choice = Glyphs::Auto;
+  CHECK(resolve(Cross, s) == Icons{{Kind::Button, 6}});
+  s.labels = {PS5};
+  CHECK(resolve(Cross, s) == Icons{game(R2)});
+  CHECK(display_row(u"f", s).at(0).key == "R2");
+  s.extras = 1u << bindings::kPadTouchpad;
+  CHECK(display_row(u"p", s).at(0).key == "TOUCHPAD");
+  Setup split({}, guid, guid + ",Stick,lefttrigger:-a1,righttrigger:+a1,dpright:h0.2,", "a:a1,b:h0.8,");
+  s.setup = {split.menu_layout(), split.mission()};
+  CHECK(resolve(Cross, s) == Icons{{Kind::Axis, 1}});  // no single position owns the whole axis
+  CHECK(resolve(Circle, s) == Icons{{Kind::Hat, 0, 8}});  // same hat, different direction
+  s.choice = Glyphs::PlayStation;
+  s.labels = {Standard, {"A", "B", "X", "Y"}};
+  s.setup.reset();
+  CHECK(display_row(u"f", s).at(0).key == "CROSS");
+  CHECK(display_row(u"o", s).at(0).key == "START");
 }
 
 void ordinary() {
@@ -322,6 +395,7 @@ int main() {
   glyphs();
   keyboard();
   joystick();
+  pictures_for_pads();
   ordinary();
   placement();
   fade();

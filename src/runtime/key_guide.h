@@ -17,6 +17,11 @@ enum class Control : u8 {
 };
 std::optional<Control> from_glyph(char16_t glyph);
 
+enum class Glyphs { Auto, PlayStation, Xbox, Nintendo, Numbers };
+inline constexpr std::string_view glyph_names[] = {"auto", "playstation", "xbox", "nintendo", "numbers"};
+enum class PadStyle { Joystick, Unknown, Standard, Xbox, Xbox360, PS3, PS4, PS5, Switch };
+Glyphs pictures(PadStyle style, Glyphs choice = Glyphs::Auto);
+
 enum class Kind { Key, MouseButton, Wheel, Button, Hat, Axis, Game, Label, Dash };
 struct Icon {
   Kind kind;
@@ -26,24 +31,27 @@ struct Icon {
   Control control{};   // Game: physical button or stick
   std::string key{};   // Key: PC SETTINGS name. Label: literal cap text.
   size_t rank = 0;     // within a row, 0 is the first input for each control
+  Glyphs glyphs = Glyphs::Numbers;  // Game: Numbers keeps the button name in a box
   bool operator==(const Icon&) const = default;
 };
 
 enum class Mouse { Free, Captured, Off };
-enum class PadStyle { Xbox, Xbox360, PS3, PS4, PS5, Switch };
 struct PadLabels {
   PadStyle style = PadStyle::Xbox;
   std::array<std::string_view, 4> face{};  // south, east, west, north, where known
   bool touchpad_back = false;  // Windows HID reports both Share/Create and touchpad click as Back
 };
+struct SetupLayouts {
+  pads::Setup::Layout menu, mission;
+};
 struct Source {
   u32 device = 0;  // 0 keyboard/mouse, otherwise controller instance id
   bindings::MenuLayout layout;
   Mouse mouse = Mouse::Free;
-  // A connected controller with a saved layout uses raw input pictures. An ordinary pad
-  // has only the named bindings. Missing device state leaves layout.inputs empty.
-  std::optional<pads::Setup::Layout> setup;
+  // Menu picks the physical input. Mission tells us where it sits on the controller.
+  std::optional<SetupLayouts> setup;
   PadLabels labels;
+  Glyphs choice = Glyphs::Auto;
   u32 extras = ~0u;  // available PadInput bits from Guide on (unknown: keep the row if needed)
 };
 
