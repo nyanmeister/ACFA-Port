@@ -1,6 +1,8 @@
 // HLE: cellNetCtl and cellGameUpdate follow the current online session.
 #include <cstring>
 
+#include <atomic>
+
 #include "runtime/hle.h"
 #include "runtime/online/session.h"
 #include "runtime/sysutil.h"
@@ -23,7 +25,7 @@ constexpr s32 CELL_GAMEUPDATE_ERROR_ALREADY_INITIALIZED = s32(0x8002cc02);
 constexpr s32 CELL_GAMEUPDATE_ERROR_INVALID_ADDR = s32(0x8002cc03);
 
 constexpr u64 kNetStartLoaded = 0x0801, kNetStartFinished = 0x0802, kNetStartUnloaded = 0x0803;
-constexpr s32 kGameUpdateStatusNoUpdate = 0, kGameUpdateStatusError = 3, kGameUpdateStatusFinished = 5;
+constexpr s32 kGameUpdateStatusNoUpdate = 0, kGameUpdateStatusFinished = 5;
 constexpr int kHandlerMax = 3;
 constexpr s32 kStateIpObtained = 3;
 
@@ -129,6 +131,7 @@ s32 cellNetCtlGetInfo(s32 code, Ptr<be32> info) {
 struct NetStartDialogParam {
   be32 size, type, cid;
 };
+std::atomic<u32> g_netstart_type{0};  // of the dialog being shown: 0 network, 1 sign-in
 struct NetStartDialogResult {
   be32 size;
   bes32 result;
@@ -142,6 +145,7 @@ s32 cellNetCtlNetStartDialogLoadAsync(Ptr<NetStartDialogParam> param) {
   if (u32(param->type) >= 2) return CELL_NET_CTL_ERROR_INVALID_TYPE;
   if (u32(param->size) != 12) return CELL_NET_CTL_ERROR_INVALID_SIZE;
   LOG_I("netctl", "network start dialog (type %u): finishing immediately", u32(param->type));
+  g_netstart_type = u32(param->type);
   sysutil::post_event(kNetStartLoaded, 0);
   sysutil::post_event(kNetStartFinished, 0);
   return CELL_OK;
@@ -153,9 +157,14 @@ s32 cellNetCtlNetStartDialogUnloadAsync(Ptr<NetStartDialogResult> result) {
   }
   if (!result) return CELL_NET_CTL_ERROR_INVALID_ADDR;
   if (u32(result->size) != 8) return CELL_NET_CTL_ERROR_INVALID_SIZE;
-  const bool connected = online::active();
+  // The dialog of type 0 (network) is the one the title screen shows before its update check. If
+  // it fails the game skips that check and refuses its online modes for the rest of the run
+  // ("update data has not been properly downloaded"), which would defeat switching online play
+  // on later in the same run. So it succeeds whether or not a session is active. Type 1 (sign in
+  // to the network service, shown on entering an online mode) answers what is true now.
+  const bool connected = online::active() || g_netstart_type.load() == 0;
   result->result = connected ? CELL_OK : CELL_NET_CTL_ERROR_NET_NOT_CONNECTED;
-  LOG_I("netctl", "network start dialog result: %s", connected ? "connected" : "no network available");
+  LOG_I("netctl", "network start dialog result: %s", online::active() ? "connected" : connected ? "success (offline; kept open for online play later)" : "not signed in");
   sysutil::post_event(kNetStartUnloaded, 0);
   return CELL_OK;
 }
@@ -173,16 +182,11 @@ s32 cellGameUpdateCheckStartAsync(u32 param, u32 cb, u32 userdata) {
     if (!g_update_init) return CELL_GAMEUPDATE_ERROR_NOT_INITIALIZED;
   }
   if (!param || !cb) return CELL_GAMEUPDATE_ERROR_INVALID_ADDR;
-  if (online::active()) {
-    // No update is pending: what online play needs (the regulation of update 01.35) is installed
-    // with the game, and players with different regulations are kept apart by the game itself.
-    sysutil::post_callback([cb, userdata](ppu::Context& ctx) { hle::call_guest(ctx, cb, {u64(kGameUpdateStatusNoUpdate), u64(CELL_OK), userdata}); });
-    return CELL_OK;
-  }
-  LOG_W("netctl", "game update check: no network available; reporting an error to the game");
-  sysutil::post_callback([cb, userdata](ppu::Context& ctx) {
-    hle::call_guest(ctx, cb, {u64(kGameUpdateStatusError), u64(s64(CELL_NET_CTL_ERROR_NET_NOT_CONNECTED)), userdata});
-  });
+  // No update is pending, online or not: what online play needs (the regulation of update 01.35)
+  // is installed with the game, and players with different regulations are kept apart by the game
+  // itself. Answered the same way offline, so that online play switched on later in the run finds
+  // the game ready (see the network start dialog above).
+  sysutil::post_callback([cb, userdata](ppu::Context& ctx) { hle::call_guest(ctx, cb, {u64(kGameUpdateStatusNoUpdate), u64(CELL_OK), userdata}); });
   return CELL_OK;
 }
 s32 cellGameUpdateCheckFinishAsync(u32 cb, u32 userdata) {

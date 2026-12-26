@@ -167,6 +167,11 @@ if(ACFA_GEN_SRC)
     target_include_directories(acfa BEFORE PRIVATE ${CMAKE_SOURCE_DIR}/src/runtime/linux/include)
     target_link_libraries(acfa PRIVATE acfa_ppu_gen acfa_spu_gen acfa_spu acfa_ppu acfa_common PkgConfig::ACFA_HOST pthread)
     target_link_options(acfa PRIVATE ${ACFA_GAME_LINK_FLAGS})
+    # The network helper the launcher starts outside the sandbox: it hands the game a bound UDP
+    # socket on request and nothing else (src/runtime/linux/net_broker.cpp).
+    add_executable(acfa-net-broker src/runtime/linux/net_broker.cpp)
+    target_include_directories(acfa-net-broker PRIVATE ${ACFA_VERSION_DIR})
+    target_compile_options(acfa-net-broker PRIVATE -Wall -Wextra)
     # Online play's rooms, connections and transport: several endpoints in one process (tests/online_test.cpp).
     add_executable(acfa-online-test EXCLUDE_FROM_ALL tests/online_test.cpp src/runtime/online/online.cpp)
     target_include_directories(acfa-online-test PRIVATE ${CMAKE_SOURCE_DIR}/src)

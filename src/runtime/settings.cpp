@@ -78,7 +78,7 @@ bool set_online(const acfa::settings::Online& o) {
     if (!update_file([&](acfa::Ini& ini) { acfa::settings::write_online(ini, o); })) return false;
     g_online = o;
   }
-  LOG_I("settings", "online play %s (next start), name '%s', UDP port %d, local search %s, %zu players",
+  LOG_I("settings", "online play %s, name '%s', UDP port %d, local search %s, %zu players",
         o.enabled ? "on" : "off", o.player_name().c_str(), o.port, o.lan ? "on" : "off", o.peers.size());
   return true;
 }
