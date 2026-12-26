@@ -1,5 +1,24 @@
 # Changelog
 
+## 0.7.6-linux.7 (2026-12-26)
+
+- **PC SETTINGS > CONTROLLERS, SET UP THIS CONTROLLER is now a list.** On a controller that
+  already has a setup it opens showing all 20 controls and the input each one uses. Choose a
+  row, press Enter (or click it) and press the button, hat or axis you want for that control;
+  nothing else changes. An input another control was using moves over, and the page says which
+  control lost it. Esc cancels just that change, Delete clears a row. **ASK ALL IN ORDER** is
+  the guided set of questions, as before; a controller with no setup still starts with it.
+- **Different inputs in menus and in a mission.** The list has a second view, **SHOWING: IN
+  MENUS** (the first button below the list, or the M key). Give a control an input there and it
+  uses that input whenever you are not playing a mission; every other control keeps its mission
+  input unless a menu choice took it. Example: a flight stick's trigger can fire in a mission
+  and be CROSS (choose) in menus. Delete returns a row to its mission input, **SAME AS IN A
+  MISSION** returns all of them. A button you are holding when a menu opens or closes does
+  nothing in its new meaning until you let go of it once.
+- The setup is saved only by **SAVE**, both views together. The file keeps the menu choices as
+  `menu.<guid>` in `[gamepad]`, beside `mapping.<guid>`.
+- LIVE INPUT's small labels now also name CROSS, CIRCLE, SQUARE, TRIANGLE, START and SELECT.
+
 ## 0.7.6-linux.6 (2026-12-26)
 
 - **Menus inside a mission no longer run away at high frame rates.** In the PAUSE dialog and
