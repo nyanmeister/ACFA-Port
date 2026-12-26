@@ -2,6 +2,7 @@
 
 #include <chrono>
 #include <cstdio>
+#include <random>
 #include <string>
 
 using namespace std::chrono_literals;
@@ -23,11 +24,134 @@ void check(bool ok, const char* what) {
 
 const std::string guid = "030000004f04000008b1000010010000";
 const std::string prefix = guid + ",Flight stick,";
+const std::string after_faces = "leftshoulder:b4,rightshoulder:b5,lefttrigger:a2~,righttrigger:b6,leftx:a0,lefty:a1,"
+                                "rightx:a3,righty:a4~,dpup:h0.1,dpdown:h0.4,dpleft:h0.8,dpright:h0.2,start:b7,back:b8,rightstick:b9,";
+const std::string fields = "a:b0,b:b1,x:b2,y:b3," + after_faces;
+const std::string layout = guid + ",N," + fields;
+
 void expect(const Setup& s, const std::string& fields) {
   std::string got = s.mapping(guid, "Flight,stick");
   bool ok = got == prefix + fields;
   check(ok, "mapping");
   if (!ok) std::printf("  expected %s\n  got      %s\n", (prefix + fields).c_str(), got.c_str());
+}
+
+void existing() {
+  RawState raw{{0, 0, 30000, 0, 0}, {}, {0}};
+  Setup s(raw, guid, layout);
+  check(s.done() && s.mapping(guid, "N") == layout, "open the stored controls for review");
+  check(s.describe(18) == "Unassigned", "missing L3 stays unassigned");
+  std::vector<RawUse> uses;
+  s.uses(raw, uses);
+  check(uses[2].rest == 30000 && uses[2].reversed && uses[2].target[0] == kPadLT &&
+        !uses[0].reversed && uses[4].reversed, "loaded axes keep their rest and orientation");
+  auto extended = layout + "guide:b12,misc1:b11,platform:Linux,";
+  check(Setup(raw, guid, extended).mapping(guid, "N") == extended, "keep extra controls and platform in order");
+  Setup mixed(raw, guid, prefix + "guide:b12,x:+a5~,crc:abcd,a:+a5,y:-a5~,b:-a5,leftx:a5~,dpup:h1.2,future:foo,");
+  expect(mixed, "a:+a5,b:-a5,x:+a5~,y:-a5~,leftx:a5~,dpup:h1.2,guide:b12,crc:abcd,future:foo,");
+  check(Setup(raw, std::string(32, '1'), layout).step() == 0, "wrong device starts at CROSS");
+  check(Setup(raw, guid, prefix).step() == 0, "no fields starts at CROSS");
+  Setup bad(raw, guid, prefix + "a:b2,b:h1.16,");
+  check(bad.step() == 0 && bad.describe(0) == "Unassigned", "bad hat leaves no partial answers");
+  Setup hat(raw, guid, prefix + "a:h0.9,");
+  hat.uses(raw, uses);
+  check(uses[raw.hat(0, 0)].target[1] == kPadA && uses[raw.hat(0, 3)].target[1] == kPadA &&
+        uses[raw.hat(0, 1)].target[1] == kPadInputCount, "hat mask includes up and left only");
+  expect(hat, "a:h0.9,");
+  hat.edit(1, raw);
+  raw.hats[0] = 8;
+  hat.sample(raw, {});
+  raw.hats[0] = 0;
+  hat.sample(raw, {});
+  expect(hat, "b:h0.8,");
+  auto empty_axis = guid + ",Board#1,a:b0,leftx:,platform:Linux,";
+  check(Setup(raw, guid, empty_axis).mapping(guid, "Board#1") == empty_axis, "explicit empty axis and literal hash");
+  check(Setup(raw, guid, layout).mapping(guid, "Pad #1") == guid + ",Pad  1," + fields,
+        "name cannot start an INI comment");
+}
+
+void editing() {
+  RawState raw{{0}, std::vector<uint8_t>(11), {0}};
+  Setup s(raw, guid, layout);
+  auto t = Setup::Clock::time_point{};
+  auto button = [&](int i, bool down) {
+    raw.buttons[i] = down;
+    s.sample(raw, t += 20ms);
+  };
+  raw.buttons[1] = 1;
+  s.edit(3, raw);
+  button(1, false);
+  check(s.editing() && s.step() == 3 && !s.releasing(), "release before editing TRIANGLE");
+  button(10, true);
+  check(s.releasing() && !s.done(), "one answer waits for release");
+  button(10, false);
+  check(s.done() && !s.editing() && s.mapping(guid, "N") == guid + ",N,a:b0,b:b1,x:b2,y:b10," + after_faces,
+        "replace just TRIANGLE");
+  s.edit(3, raw);
+  button(0, true);
+  s.cancel_edit();
+  button(0, false);
+  check(s.mapping(guid, "N") == guid + ",N,a:b0,b:b1,x:b2,y:b10," + after_faces, "cancel before release preserves both answers");
+  s.clear(3);
+  check(s.mapping(guid, "N") == guid + ",N,a:b0,b:b1,x:b2," + after_faces, "clear just TRIANGLE");
+  s = Setup(raw, guid, layout);
+  s.edit(3, raw);
+  s.cancel_edit();
+  check(s.mapping(guid, "N") == layout, "cancel without pressing anything");
+  s.edit(3, raw);
+  button(0, true);
+  button(0, false);
+  check(s.mapping(guid, "N") == guid + ",N,b:b1,x:b2,y:b0," + after_faces, "move CROSS to TRIANGLE");
+  check(s.moved_from().size() == 1 && std::string(s.label(s.moved_from()[0])) == "CROSS", "name the displaced control");
+  s.edit(0, raw);
+  button(0, true);
+  button(0, false);
+  check(s.moved_from() == std::vector<int>{3} && s.mapping(guid, "N") == guid + ",N,a:b0,b:b1,x:b2," + after_faces,
+        "move from a later row");
+  s.edit(0, raw);
+  button(0, true);
+  button(0, false);
+  check(s.moved_from().empty(), "choosing the same button is not a move");
+}
+
+void edit_axes() {
+  RawState raw{{0}, {}, {}};
+  Setup s(raw, guid, prefix + "a:-a0~,b:+a0,guide:b12,");
+  auto t = Setup::Clock::time_point{};
+  s.edit(3, raw);
+  raw.axes[0] = -29000;
+  s.sample(raw, t);
+  raw.axes[0] = 0;
+  s.sample(raw, t + 50ms);
+  expect(s, "b:+a0,y:-a0,guide:b12,");
+  s.edit(8, raw);
+  raw.axes[0] = 30000;
+  s.sample(raw, t + 60ms);
+  s.sample(raw, t + 280ms);
+  check(s.releasing() && s.editing(), "hold qualifies but waits for release");
+  raw.axes[0] = 0;
+  s.sample(raw, t + 300ms);
+  check(s.moved_from() == std::vector<int>{1, 3}, "whole axis displaces both halves");
+  expect(s, "leftx:a0~,guide:b12,");
+  s.ask_all(raw);
+  check(!s.editing() && s.step() == 0, "ask all starts at CROSS");
+  for (int i = 0; i < Setup::count; ++i) s.skip(raw);
+  expect(s, "guide:b12,");
+  check(!s.has_answers(), "extra fields alone do not answer a question");
+}
+
+void generated_layouts() {
+  std::mt19937 rng(std::random_device{}());
+  const char* axes[] = {"a", "+a", "-a"};
+  for (int i = 0; i < 64; ++i) {
+    auto index = [&] { return std::to_string(rng() % 128); };
+    auto axis = axes[rng() % 3] + index() + (rng() % 2 ? "~" : "");
+    auto hat = "h" + index() + "." + std::to_string(1 << (rng() % 4));
+    auto extra = "touchpad:b" + index() + ",platform:Linux,";
+    auto controls = "a:b" + index() + ",lefttrigger:" + axis + ",dpup:" + hat + ",";
+    Setup s({}, guid, prefix + extra + controls);
+    expect(s, controls + extra);
+  }
 }
 
 void buttons() {
@@ -201,6 +325,10 @@ int main() {
   axes();
   triggers();
   questions();
+  existing();
+  editing();
+  edit_axes();
+  generated_layouts();
   std::printf("pad setup: %d checks, %d failed\n", checks, failed);
   return failed != 0;
 }

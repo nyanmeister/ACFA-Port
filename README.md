@@ -80,9 +80,11 @@ Use Left and Right, the D-pad or the mouse. Move the stick to test it. On Linux 
 On Linux you can also set up a joystick or change a controller's layout. **LIVE INPUT** outlines assigned inputs and fills held ones. During setup the outlines follow your answers. Red means you are holding an input already assigned to another control.
 
 1. Choose **DEVICE** with Left and Right. **LIVE INPUT** shows the last button, hat direction or axis you moved that is still active. It shows what that input does with the current setup, or “not set up” for an unmapped input. Page Up and Page Down show more inputs on large devices.
-2. Centre the sticks and put any throttle at its idle end. Choose **SET UP THIS CONTROLLER**. Each question shows what the control does in a mission and in menus. Press a button, push a hat or move an axis as prompted. Return everything to its starting position after each answer.
-3. For each stick, show left and up. The opposite directions follow automatically. For L2 and R2, use a button or move an axis from an end for full travel, or from the centre for half travel. You can use opposite halves for separate controls.
-4. Space skips a control, Backspace goes back one and Esc cancels. Review each input and its mission action, choose **SAVE** or **DISCARD** with Left and Right, then press Enter.
+2. Centre the sticks and put any throttle at its idle end. Choose **SET UP THIS CONTROLLER**. If the controller has a layout, the list shows its current controls. Otherwise the questions start in order.
+3. To change one control, click its row or select it with the arrow keys and press Enter. Using an input assigned to another control moves it here. Esc cancels just this change. On the list, Delete or Backspace clears the selected control.
+4. **ASK ALL IN ORDER** starts a fresh set of questions. Space skips a control, leaving it unassigned, and Backspace goes back one. Each input can be used only once. After the last question you return to the list.
+5. At each prompt, press a button, push a hat or move an axis, then return everything to its starting position. For sticks, show left and up. The opposite directions follow automatically. For L2 and R2, use a button or move an axis from an end for full travel, or from the centre for half travel. You can use opposite halves for separate controls.
+6. Use the keyboard or mouse to choose **SAVE** or **CANCEL** below the list. Esc on the list or during the full set of questions leaves without saving.
 
 The descriptions follow `[gamepad]` and the game's **KEY ASSIGN** from your last mission. Before your first mission in a session they use **REGULAR-A**. After changing the game's control type or key assignment, start a mission to update the descriptions.
 

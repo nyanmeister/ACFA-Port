@@ -352,6 +352,17 @@ std::vector<Controller> controllers() {
   return result;
 }
 
+std::string current_mapping(u32 id) {
+  std::lock_guard lk(g_mu);
+  auto saved = g_mappings.find(guid_for(id));
+  if (saved != g_mappings.end()) return saved->second;
+  char* mapping = SDL_GetGamepadMappingForID(id);
+  if (!mapping) return {};
+  std::string result(mapping);
+  SDL_free(mapping);
+  return result;
+}
+
 bool begin_setup(u32 id) {
   std::lock_guard lk(g_mu);
   g_signals.clear();

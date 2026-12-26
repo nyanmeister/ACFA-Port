@@ -119,6 +119,7 @@ struct ControllerView {
   std::vector<pads::RawUse> uses;
   pads::LiveInput live;
   std::optional<pads::Setup> setup;
+  int selection = 0;  // control index or one of the buttons below the list
   int bank = 0;
   bool reading = false;
   int banks() const {
@@ -395,7 +396,8 @@ std::vector<Row> build_rows(int page) {
 #else
     setup.help = setup.value_note = !device ? "Connect a controller to begin" :
         device->ignored ? "Remove this device from [gamepad] ignore and restart" :
-        !g_pad_view.reading ? "Could not read this controller" : "Choose what each button and stick does";
+        !g_pad_view.reading ? "Could not read this controller" :
+        device->mapped || device->saved ? "Change one control or ask for all of them" : "Choose what each button and stick does";
 #endif
     Row& forget = rows.emplace_back();
     forget.kind = Kind::Action;
@@ -544,6 +546,17 @@ struct Box {
   float x0 = 0, y0 = 0, x1 = 0, y1 = 0;
   bool has(float x, float y) const { return x >= x0 && x < x1 && y >= y0 && y < y1; }
 };
+
+constexpr int kSetupRows = pads::Setup::count / 2;
+constexpr int kSave = pads::Setup::count, kAskAll = kSave + 1, kCancel = kAskAll + 1;
+Box setup_box(int i) {
+  if (i == kSave) return {kRowL, kButtonsY, 226, kButtonsY + kRowH};
+  if (i == kAskAll) return {238, kButtonsY, 538, kButtonsY + kRowH};
+  if (i == kCancel) return {550, kButtonsY, 700, kButtonsY + kRowH};
+  float x = kRowL + (i / kSetupRows) * 574, y = kListTop + (i % kSetupRows) * 25;
+  return {x, y, x + 554, y + 25};
+}
+
 struct DialogLayout {
   Box panel, heading, text, edit, detail, help;
   float rule_y = 0;
@@ -635,12 +648,12 @@ void scan_controllers() {
 
 void finish_setup(bool save) {
   if (save) {
-    const auto& d = g_devices[g_selected];
-    auto mapping = g_pad_view.setup->mapping(d.guid, d.name);
-    if (mapping.empty()) {
+    if (!g_pad_view.setup->has_answers()) {
       toast("CHOOSE AT LEAST ONE CONTROL");
       return;
     }
+    const auto& d = g_devices[g_selected];
+    auto mapping = g_pad_view.setup->mapping(d.guid, d.name);
     if (!pads::apply_mapping(d.id, mapping)) {
       toast("COULD NOT SAVE CONTROLLER SETUP");
       return;
@@ -667,10 +680,44 @@ void controller_action(Id id) {
     g_edit = std::async(std::launch::async, [name = d.name] {
       return sysdlg::confirm("Forget the setup for " + name + " and restore the original controls for this model?");
     });
-  } else if (pads::raw_state(g_pad_view.raw)) {
+  }
+#ifndef _WIN32
+  else if (pads::raw_state(g_pad_view.raw)) {
     g_toast.clear();
-    g_pad_view.setup.emplace(g_pad_view.raw);
-    g_slot = 0;
+    g_pad_view.setup.emplace(g_pad_view.raw, d.guid, pads::current_mapping(d.id));
+    g_pad_view.selection = 0;
+  }
+#endif
+}
+
+void setup_key(u32 vk) {
+  auto& v = g_pad_view;
+  auto& setup = *v.setup;
+  int& i = v.selection;
+  if (vk == VK_ESCAPE) {
+    if (setup.editing()) setup.cancel_edit();
+    else finish_setup(false);
+  } else if (!setup.done()) {
+    if (vk == VK_BACK) setup.back(v.raw);
+    if (vk == VK_SPACE) setup.skip(v.raw);
+  } else if (vk == VK_RETURN) {
+    g_toast.clear();
+    if (i == kAskAll) {
+      setup.ask_all(v.raw);
+      i = 0;
+    } else if (i >= kSave) finish_setup(i == kSave);
+    else setup.edit(i, v.raw);
+  } else if (i < kSave && (vk == VK_DELETE || vk == VK_BACK)) {
+    setup.clear(i);
+    toast(std::string(setup.label(i)) + " CLEARED");
+  } else if (vk == VK_LEFT || vk == VK_RIGHT) {
+    if (i >= kSave) i = std::clamp(i + (vk == VK_LEFT ? -1 : 1), kSave, kCancel);
+    else i = i % kSetupRows + (vk == VK_LEFT ? 0 : kSetupRows);
+  } else if (vk == VK_UP || vk == VK_DOWN) {
+    int row = vk == VK_UP ? kSetupRows - 1 : 0;
+    if (i >= kSave) i = row + (i == kCancel ? kSetupRows : 0);
+    else if (i % kSetupRows == (vk == VK_UP ? 0 : kSetupRows - 1)) i = i < kSetupRows ? kSave : kCancel;
+    else i += vk == VK_UP ? -1 : 1;
   }
 }
 
@@ -1090,6 +1137,12 @@ Hit hit_test(int px, int py) {
   float x = (float(px) - c.ox) / c.scale, y = (float(py) - c.oy) / c.scale;
   Hit h;
   h.x = x;
+  if (g_pad_view.setup) {
+    if (g_pad_view.setup->done())
+      for (int i = 0; i <= kCancel; ++i)
+        if (setup_box(i).has(x, y)) return {i < kSave ? Hit::Row : Hit::Button, i};
+    return h;
+  }
   for (int t = 0; t < kPageCount; ++t)
     if (x >= kTabX[t] && x < kTabX[t] + kTabW[t] && y >= kTabY && y < kTabY + kTabH) {
       h.what = Hit::Tab;
@@ -1097,7 +1150,7 @@ Hit hit_test(int px, int py) {
       return h;
     }
   if (y >= kButtonsY && y < kButtonsY + kRowH)
-    for (int b = g_page == kControllersPage && !g_pad_view.setup ? 1 : 0; b < 2; ++b)
+    for (int b = g_page == kControllersPage ? 1 : 0; b < 2; ++b)
       if (x >= kButtonX[b] && x < kButtonX[b] + kButtonW) {
         h.what = Hit::Button;
         h.index = int(g_rows.size()) - 1;
@@ -1211,16 +1264,8 @@ bool on_key(u32 vk, bool down, bool repeat) {
     g_pad_view.bank = std::clamp(g_pad_view.bank + (vk == VK_PRIOR ? -1 : 1), 0, g_pad_view.banks() - 1);
     return true;
   }
-  if (auto& setup = g_pad_view.setup) {
-    if (repeat) return true;
-    if (vk == VK_ESCAPE) finish_setup(false);
-    else if (vk == VK_BACK) {
-      setup->back(g_pad_view.raw);
-      g_slot = 0;
-    } else if (setup->done()) {
-      if (vk == VK_LEFT || vk == VK_RIGHT) g_slot = vk == VK_RIGHT;
-      if (vk == VK_RETURN) finish_setup(g_slot == 0);
-    } else if (vk == VK_SPACE) setup->skip(g_pad_view.raw);
+  if (g_pad_view.setup) {
+    if (!repeat || vk == VK_UP || vk == VK_DOWN || vk == VK_LEFT || vk == VK_RIGHT) setup_key(vk);
     return true;
   }
   if (repeat && g_page == kOnlinePage && (vk == VK_LEFT || vk == VK_RIGHT)) return true;
@@ -1272,7 +1317,7 @@ void on_mouse_move(int x, int y) {
   update_client_size();
   Hit h = hit_test(x, y);
   if (g_pad_view.setup) {
-    if (g_pad_view.setup->done() && h.what == Hit::Button) g_slot = h.slot;
+    if (h.what != Hit::None) g_pad_view.selection = h.index;
     return;
   }
   if (g_drag_slider) {
@@ -1295,11 +1340,14 @@ void on_mouse_button(int button, bool down, int x, int y) {
     return;
   }
   if (g_pad_view.setup) {
-    if (button == 1) finish_setup(false);
+    if (button == 1) setup_key(VK_ESCAPE);
     else if (button == 0 && g_pad_view.setup->done()) {
       update_client_size();
       Hit h = hit_test(x, y);
-      if (h.what == Hit::Button) finish_setup(h.slot == 0);
+      if (h.what != Hit::None) {
+        g_pad_view.selection = h.index;
+        setup_key(VK_RETURN);
+      }
     }
     return;
   }
@@ -1425,7 +1473,17 @@ void tick() {
       scan_controllers();
     }
     auto& v = g_pad_view;
-    if (v.setup && !input_isolated() && input_has_focus()) v.setup->sample(v.raw, Clock::now());
+    if (v.setup && !v.setup->done() && !input_isolated() && input_has_focus()) {
+      v.setup->sample(v.raw, Clock::now());
+      if (v.setup->done() && !v.setup->moved_from().empty()) {
+        std::string message = upper(v.setup->describe(v.selection)) + " MOVED FROM ";
+        for (int i : v.setup->moved_from()) {
+          if (i != v.setup->moved_from().front()) message += " AND ";
+          message += v.setup->label(i);
+        }
+        toast(message);
+      }
+    }
 #ifndef _WIN32
     if (v.reading) v.live = pads::live_input(v.raw, v.setup ? &*v.setup : nullptr, v.uses);
 #endif
@@ -2043,18 +2101,20 @@ void draw_inputs(const ControllerView& v, bool zones) {
   }
 }
 
-void draw_setup(const pads::Setup& setup) {
+void draw_setup(const pads::Setup& setup, int selection) {
   if (setup.done()) {
     for (int i = 0; i < setup.count; ++i) {
       auto d = bindings::describe_pad(setup.input(i));
       shorten_list(d.mission, 24);
-      float x = kRowL + (i / 10) * 574, y = kListTop + (i % 10) * 25;
-      if (i % 10 == 0) {
+      Box b = setup_box(i);
+      float x = b.x0, y = b.y0;
+      if (i == selection) selected_fill(x, y, b.x1, b.y1);
+      if (i % kSetupRows == 0) {
         text("CONTROL", g_gfx.tab, x, 104, x + 164, 128, 0.65f);
         text("INPUT", g_gfx.tab, x + 170, 104, x + 354, 128, 0.65f);
         text("IN A MISSION", g_gfx.tab, x + 360, 104, x + 554, 128, 0.65f);
       }
-      if (i == 0 && d.using_default) text(kDefaultNote, g_gfx.date, 500, kButtonsY, kRowR, kButtonsY + kRowH, 0.7f);
+      if (i == 0 && d.using_default) text(kDefaultNote, g_gfx.date, 712, kButtonsY, kRowR, kButtonsY + kRowH, 0.7f);
       text(setup.label(i), g_gfx.tab, x, y, x + 164, y + 25, 0.8f);
       text(setup.describe(i), g_gfx.value, x + 170, y, x + 354, y + 25, 0.95f);
       text(d.mission, g_gfx.tab, x + 360, y, x + 554, y + 25, 0.8f);
@@ -2064,7 +2124,8 @@ void draw_setup(const pads::Setup& setup) {
   int step = setup.step();
   auto d = bindings::describe_pad(setup.input(step));
   frame(kRowL, kListTop, kRowR, 318, 0.55f, 0.28f);
-  text(acfa::strprintf("CONTROL  %d / %d", step + 1, setup.count), g_gfx.row, 94, 134, kRowR, 164, 0.7f);
+  auto title = setup.editing() ? "CHANGING ONE CONTROL" : acfa::strprintf("CONTROL  %d / %d", step + 1, setup.count);
+  text(title, g_gfx.row, 94, 134, kRowR, 164, 0.7f);
   if (d.using_default) text(kDefaultNote, g_gfx.date, 540, 134, kRowR - 15, 164, 0.7f);
   std::string prompt = "Press or move what should be ";
   text(prompt + setup.label(step), g_gfx.dlg_title, 94, 164, kRowR - 15, 211, 0.95f);
@@ -2101,7 +2162,7 @@ void draw(const Snapshot& s, u32 w, u32 h) {
   // Rows.
   int n = int(s.rows.size()) - 1;
   const auto& setup = s.controller.setup;
-  if (setup) draw_setup(*setup);
+  if (setup) draw_setup(*setup, s.controller.selection);
   if (s.page == kControllersPage) draw_inputs(s.controller, zones);
   bool comparing = s.focus >= 0 && s.focus < n && grade_row(s.rows[size_t(s.focus)].id);
   for (int v = 0; !setup && v < kVisibleRows && s.scroll + v < n; ++v) {
@@ -2166,14 +2227,18 @@ void draw(const Snapshot& s, u32 w, u32 h) {
   if (s.scroll + kVisibleRows < n) triangle(kRowR - 12, kListBottom + 2, 0, 1, 0.5f);
 
   // Buttons.
-  const char* names[2] = {setup ? "SAVE" : "DEFAULT", setup ? "DISCARD" : zones ? "BACK" : "CLOSE"};
-  int first = s.page != kControllersPage ? 0 : !setup ? 1 : setup->done() ? 0 : 2;
-  for (int b = first; b < 2; ++b) {
-    float x0 = kButtonX[b], x1 = x0 + kButtonW;
-    bool on = (setup || s.focus == n) && s.slot == b;
-    if (on) selected_fill(x0 + 1, kButtonsY + 1, x1 - 1, kButtonsY + kRowH - 1);
-    frame(x0, kButtonsY, x1, kButtonsY + kRowH, 0.55f, 0.28f);
-    text(names[b], g_gfx.button, x0, kButtonsY, x1, kButtonsY + kRowH, 0.86f);
+  auto button = [](Box b, const char* name, bool on) {
+    if (on) selected_fill(b.x0 + 1, b.y0 + 1, b.x1 - 1, b.y1 - 1);
+    frame(b.x0, b.y0, b.x1, b.y1, 0.55f, 0.28f);
+    text(name, g_gfx.button, b.x0, b.y0, b.x1, b.y1, 0.86f);
+  };
+  if (setup && setup->done()) {
+    const char* names[] = {"SAVE", "ASK ALL IN ORDER", "CANCEL"};
+    for (int i = kSave; i <= kCancel; ++i) button(setup_box(i), names[i - kSave], s.controller.selection == i);
+  } else if (!setup) {
+    const char* names[] = {"DEFAULT", zones ? "BACK" : "CLOSE"};
+    for (int i = s.page == kControllersPage ? 1 : 0; i < 2; ++i)
+      button({kButtonX[i], kButtonsY, kButtonX[i] + kButtonW, kButtonsY + kRowH}, names[i], s.focus == n && s.slot == i);
   }
 
   // Help bar: messages (a moved binding, the second DEFAULT press, the keys of a rebinding), else
@@ -2181,7 +2246,9 @@ void draw(const Snapshot& s, u32 w, u32 h) {
   line(0, 638.5f, kW, 638.5f, 0.62f);
   line(0, 676.5f, kW, 676.5f, 0.62f);
   std::string help = !s.toast.empty() ? s.toast
-                     : setup && setup->done() ? "LEFT / RIGHT  CHOOSE      ENTER  ACCEPT      BACKSPACE  BACK      ESC  DISCARD"
+                     : setup && setup->editing() ? "ESC  CANCEL CHANGE"
+                     : setup && setup->done() && s.controller.selection >= kSave ? "ARROWS  CHOOSE      ENTER  ACCEPT      ESC  CANCEL"
+                     : setup && setup->done() ? "ARROWS  CHOOSE      ENTER  CHANGE      DELETE / BACKSPACE  CLEAR      ESC  CANCEL"
                      : setup ? "SPACE  SKIP      BACKSPACE  BACK      ESC  CANCEL"
                      : comparing && !s.preview ? "The preview appears once the game has drawn a picture"
                      : s.capturing    ? "ESC  CANCEL      DELETE  CLEAR"

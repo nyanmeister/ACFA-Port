@@ -35,11 +35,19 @@ class Setup {
   using Clock = std::chrono::steady_clock;
   static constexpr int count = 20;
   explicit Setup(const RawState& raw);
+  Setup(const RawState& raw, std::string_view guid, std::string_view mapping);
   void sample(const RawState& raw, Clock::time_point now);
   void skip(const RawState& raw);
   void back(const RawState& raw);
+  void edit(int step, const RawState& raw);
+  void cancel_edit();
+  void clear(int step);
+  void ask_all(const RawState& raw);
+  const std::vector<int>& moved_from() const { return moved_from_; }
+  bool editing() const { return editing_; }
   int step() const { return step_; }
   bool done() const { return step_ == count; }
+  bool has_answers() const;
   bool releasing() const { return releasing_; }
   int duplicate() const { return duplicate_; }  // index of the earlier answer, or -1
   static const char* label(int step);
@@ -49,26 +57,31 @@ class Setup {
   int rest(size_t axis) const { return axis < rest_.size() ? rest_[axis] : 0; }
   std::string describe(int step) const;
   void uses(const RawState& raw, std::vector<RawUse>& out) const;
-  // Empty until review, or if every prompt was skipped.
+  // Empty until review, or if there are no fields to save.
   std::string mapping(const std::string& guid, std::string name) const;
 
  private:
-  enum class Kind { None, Button, Hat, Half, Full };
+  enum class Kind { None, Empty, Button, Hat, Half, Full };  // SDL can explicitly leave a field empty
   struct Input {
     Kind kind = Kind::None;
     int index = 0;
-    int direction = 0;  // hat bit or sign of the movement
+    int direction = 0;  // hat mask or sign of the movement
+    bool reversed = false;
+    bool assigned() const { return kind != Kind::None && kind != Kind::Empty; }
+    bool parse(std::string_view value);
+    bool overlaps(Input other) const;
   };
   std::array<Input, count> answers_{};
+  std::string extras_;  // SDL fields outside the questions, in source order
+  std::vector<int> moved_from_;
   std::vector<int16_t> rest_;
   int step_ = 0, duplicate_ = -1;
-  bool releasing_ = false;
+  bool releasing_ = false, editing_ = false;
   Input pending_;
   Clock::time_point moved_;
   void choose(Input input);
   void ask(int step, const RawState& raw);
   bool whole_axis(size_t axis) const;
-  bool reversed(int step) const;
 };
 
 }  // namespace rt::pads

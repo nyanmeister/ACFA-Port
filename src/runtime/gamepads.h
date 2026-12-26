@@ -45,6 +45,7 @@ struct LiveInput {
 bool begin_setup(u32 id);
 bool raw_state(RawState& out);
 #ifndef _WIN32
+std::string current_mapping(u32 id);
 LiveInput live_input(const RawState& raw, const Setup* setup, std::vector<RawUse>& uses);
 #endif
 void end_setup();
