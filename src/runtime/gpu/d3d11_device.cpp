@@ -8,9 +8,11 @@
 #include <chrono>
 #include <cmath>
 #include <cstdio>
+#include <cstring>
 #include <exception>
 #include <filesystem>
 #include <future>
+#include <iterator>
 #include <mutex>
 #include <set>
 #include <utility>
@@ -37,8 +39,12 @@ ID3D11VertexShader* g_blit_vs = nullptr;
 ID3D11PixelShader* g_plain_ps = nullptr;
 ID3D11PixelShader* g_grade_ps = nullptr;
 ID3D11SamplerState* g_linear = nullptr;
-ID3D11Texture2D* g_last = nullptr;  // ungraded so a preview can start from the last frame before the page
+ID3D11Texture2D* g_last = nullptr;  // ungraded, for captures and the fallback preview
 u32 g_last_w = 0, g_last_h = 0;
+std::atomic<bool> g_gameplay{false};
+ID3D11Texture2D* g_mission = nullptr;
+ID3D11RenderTargetView* g_mission_rtv = nullptr;
+bool g_mission_dirty = false;
 ID3D11ShaderResourceView* g_preview = nullptr;
 ID3D11RasterizerState* g_scissor = nullptr;
 ID3D11Texture2D* g_ui_copy = nullptr;  // the composed back buffer while PC SETTINGS is open (captures)
@@ -494,7 +500,57 @@ ID3D11Texture2D* copy_last(u32 w, u32 h, ID3D11PixelShader* ps) {
   return tex;
 }
 
-void save_preview() {
+constexpr u32 kPreviewW = 640, kPreviewH = 360;
+// AGP1, little-endian 16-bit dimensions, then tightly packed RGBA8.
+constexpr u8 kPreviewHeader[] = {'A', 'G', 'P', '1', u8(kPreviewW), u8(kPreviewW >> 8), u8(kPreviewH), u8(kPreviewH >> 8)};
+constexpr size_t kPreviewBytes = sizeof(kPreviewHeader) + kPreviewW * kPreviewH * 4;
+
+std::filesystem::path preview_path() {
+  return std::filesystem::path(cfg().settings_file).parent_path() / "mission-preview.rgba";
+}
+
+std::vector<u8> read_mission_preview(const std::filesystem::path& path) {
+  std::error_code ec;
+  if (std::filesystem::file_size(path, ec) != kPreviewBytes || ec) return {};
+  try {
+    auto bytes = acfa::read_file_range(path, 0, kPreviewBytes);
+    if (std::memcmp(bytes.data(), kPreviewHeader, sizeof(kPreviewHeader)) == 0) return bytes;
+  } catch (const std::exception&) {
+    // The file can disappear or become shorter between the size check and the read.
+  }
+  return {};
+}
+
+bool create_mission_texture(const u8* pixels = nullptr) {
+  D3D11_TEXTURE2D_DESC td{kPreviewW, kPreviewH, 1, 1, DXGI_FORMAT_R8G8B8A8_UNORM, {1, 0}, D3D11_USAGE_DEFAULT,
+                         D3D11_BIND_RENDER_TARGET | D3D11_BIND_SHADER_RESOURCE, 0, 0};
+  D3D11_SUBRESOURCE_DATA data{pixels, kPreviewW * 4, 0};
+  HRESULT hr = g_dev.dev->CreateTexture2D(&td, pixels ? &data : nullptr, &g_mission);
+  if (SUCCEEDED(hr)) hr = g_dev.dev->CreateRenderTargetView(g_mission, nullptr, &g_mission_rtv);
+  if (SUCCEEDED(hr)) return true;
+  report_failure("mission preview", hr);
+  if (g_mission) g_mission->Release();
+  g_mission = nullptr;
+  return false;
+}
+
+void update_mission_preview(ID3D11ShaderResourceView* srv, bool screen) {
+  using Clock = std::chrono::steady_clock;
+  static Clock::time_point next;
+  static bool was_playing = false;
+  bool playing = g_gameplay.load(std::memory_order_relaxed);
+  if (was_playing && !playing) save_mission_preview();
+  was_playing = playing;
+  if (!playing || screen) return;
+  auto now = Clock::now();
+  if (now < next) return;
+  next = now + std::chrono::seconds(3);
+  if (!g_mission && !create_mission_texture()) return;
+  blit(srv, g_mission_rtv, {0, 0, float(kPreviewW), float(kPreviewH), 0, 1}, g_plain_ps);
+  g_mission_dirty = true;
+}
+
+void open_preview() {
   if (!g_scissor) {
     D3D11_RASTERIZER_DESC rs{};
     rs.FillMode = D3D11_FILL_SOLID;
@@ -506,26 +562,49 @@ void save_preview() {
       return;
     }
   }
-  if (auto* tex = copy_last(640, 360, g_plain_ps)) {
+  if (auto* tex = g_mission ? g_mission : copy_last(kPreviewW, kPreviewH, g_plain_ps)) {
     if (HRESULT hr = g_dev.dev->CreateShaderResourceView(tex, nullptr, &g_preview); FAILED(hr))
       report_failure("preview view", hr);
-    tex->Release();
+    if (!g_mission) tex->Release();
   }
 }
 
 }  // namespace
 
+void set_preview_gameplay(bool playing) { g_gameplay.store(playing, std::memory_order_relaxed); }
+
+void load_mission_preview() {
+  auto bytes = read_mission_preview(preview_path());
+  if (!bytes.empty()) create_mission_texture(bytes.data() + sizeof(kPreviewHeader));
+}
+
+void save_mission_preview() {
+  if (!g_mission_dirty) return;
+  try {
+    std::vector<u8> bytes;
+    bytes.reserve(kPreviewBytes);
+    u32 w, h;
+    if (!read_back_texture(g_mission, bytes, w, h)) return;
+    bytes.insert(bytes.begin(), std::begin(kPreviewHeader), std::end(kPreviewHeader));
+    acfa::write_file(preview_path(), bytes);
+    g_mission_dirty = false;
+  } catch (const std::exception& e) {
+    LOG_I("gpu", "cannot save mission preview: %s", e.what());
+  }
+}
+
 void present_texture(ID3D11ShaderResourceView* srv, u32 src_w, u32 src_h) {
   auto* c = g_dev.ctx;
   update_grade();
   auto* ps = g_grade_ps ? g_grade_ps : g_plain_ps;
-  // Freeze the previous frame before it can be overwritten or resized.
   bool settings_open = false;
   bool screen = g_dev.swap && ui::screen_up(&settings_open);
+  update_mission_preview(srv, screen);
+  // Without a mission picture, freeze the previous frame before it can be overwritten or resized.
   static bool preview_attempted = false;
-  if (settings_open && g_last && !preview_attempted) {
+  if (settings_open && (g_mission || g_last) && !preview_attempted) {
     preview_attempted = true;
-    save_preview();
+    open_preview();
   } else if (!settings_open && preview_attempted) {
     preview_attempted = false;
     if (g_preview) g_preview->Release();

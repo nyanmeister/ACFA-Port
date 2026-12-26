@@ -4,12 +4,14 @@
 #include <windows.h>
 
 #include <atomic>
+#include <chrono>
 #include <condition_variable>
 #include <cstdlib>
 #include <cstring>
 #include <deque>
 #include <memory>
 #include <mutex>
+#include <optional>
 #include <thread>
 #include <unordered_map>
 #include <vector>
@@ -83,9 +85,10 @@ std::deque<std::unique_ptr<Chunk>> g_queue;
 std::vector<std::unique_ptr<Chunk>> g_free;
 std::unique_ptr<Chunk> g_cur;  // recording (FIFO thread)
 bool g_async = false;          // mode in effect (FIFO thread)
-bool g_started = false;
+bool g_started = false;  // under g_mu
+std::optional<u64> g_stop_after;  // drain the chunks already queued at exit, including the last present
 std::atomic<int> g_want{-1};   // requested mode (-1: none)
-u64 g_chunks_sent = 0;         // FIFO thread
+u64 g_chunks_sent = 0;         // under g_mu
 u64 g_frames_sent = 0;         // FIFO thread
 std::atomic<u64> g_chunks_done{0}, g_frames_done{0};
 std::atomic<bool> g_idle{true};
@@ -335,12 +338,14 @@ void submit_thread() {
   g_thread = OpenThread(THREAD_QUERY_LIMITED_INFORMATION, FALSE, GetCurrentThreadId());
   prof::register_thread("rsx-submit", OpenThread(THREAD_SUSPEND_RESUME | THREAD_GET_CONTEXT | THREAD_QUERY_INFORMATION, FALSE,
                                                    GetCurrentThreadId()));
+  load_mission_preview();
   for (;;) {
     std::unique_ptr<Chunk> c;
     {
       std::unique_lock lk(g_mu);
       g_idle = true;
-      g_cv_work.wait(lk, [] { return !g_queue.empty(); });
+      g_cv_work.wait(lk, [] { return !g_queue.empty() || g_stop_after; });
+      if (g_stop_after && g_chunks_done.load(std::memory_order_relaxed) == *g_stop_after) break;
       c = std::move(g_queue.front());
       g_queue.pop_front();
       g_queued_bytes -= c->size;
@@ -362,6 +367,10 @@ void submit_thread() {
     }
     g_cv_done.notify_all();
   }
+  save_mission_preview();
+  std::lock_guard lk(g_mu);
+  g_started = false;
+  g_cv_done.notify_all();
 }
 
 std::atomic<u32> g_chunks_made{0};
@@ -654,6 +663,7 @@ void Recorder::finish() {
 }
 
 void submit_init(bool async) {
+  std::lock_guard lk(g_mu);
   if (!g_started) {
     g_cur = std::make_unique<Chunk>();
     g_cur->reserve(size_t(256) << 10);
@@ -662,6 +672,16 @@ void submit_init(bool async) {
   }
   g_async = async;
   LOG_I("gpu", "D3D11 calls %s", async ? "submitted on their own thread (rsx-submit)" : "made on the RSX FIFO thread");
+}
+
+void submit_shutdown() {
+  std::unique_lock lk(g_mu);
+  if (!g_started) return;
+  if (!g_stop_after) g_stop_after = g_chunks_sent;
+  g_cv_work.notify_one();
+  // A lost window or a stuck driver must not keep the process alive.
+  if (!g_cv_done.wait_for(lk, std::chrono::seconds(2), [] { return !g_started; }))
+    LOG_I("gpu", "timed out waiting for the submit thread at exit");
 }
 
 void request_submit_mode(bool async) { g_want = async ? 1 : 0; }

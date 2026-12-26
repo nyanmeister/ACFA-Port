@@ -27,7 +27,11 @@ bool device_init(void* hwnd);  // hwnd may be null (headless: no swap chain)
 void shader_stats(u32* compiled, u32* cached, double* seconds);
 ID3DBlob* compile_hlsl(const std::string& src, const char* entry, const char* target);
 
-// Presents `srv` (any size) scaled to the window. `flip_y` for bottom-up sources.
+// The game's input thread publishes context changes. Only the presenting thread handles the picture.
+void set_preview_gameplay(bool playing);
+void load_mission_preview();
+void save_mission_preview();
+// Presents `srv` (any size) scaled to the window.
 void present_texture(ID3D11ShaderResourceView* srv, u32 src_w, u32 src_h);
 // Exclusive fullscreen (DXGI) in a display mode of the window's output (0: the desktop's
 // resolution / refresh rate). Carried out by the presenting thread before its next present;

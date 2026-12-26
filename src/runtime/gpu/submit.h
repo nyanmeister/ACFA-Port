@@ -79,6 +79,8 @@ class Recorder {
 Recorder& rec();
 // Starts the submission thread (after the device exists). Synchronous mode if `async` is false.
 void submit_init(bool async);
+// Before process exit, wake the submission thread to save the last mission picture.
+void submit_shutdown();
 // "gpu submit on|off" (applied at the next frame boundary by apply_submit_mode).
 void request_submit_mode(bool async);
 void apply_submit_mode();

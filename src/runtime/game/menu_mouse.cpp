@@ -30,6 +30,7 @@
 #include "runtime/config.h"
 #include "runtime/game/frame_policy.h"
 #include "runtime/game/pc_settings_entry.h"
+#include "runtime/gpu/d3d11_device.h"
 #include "runtime/gpu/display.h"
 #include "runtime/gpu/window.h"
 #include "runtime/input.h"
@@ -454,8 +455,11 @@ void frame(Ctx& ctx) {
     if (c != was) LOG_I("input", "input context %s", c == InputContext::Menu ? "menu" : c == InputContext::Gameplay ? "gameplay" : "screen");
     // Mouse look takes the mouse in gameplay; everything else gives it back (menus, the mission's
     // report, movies, loading).
-    if (c == InputContext::Gameplay && was != InputContext::Gameplay) gpu::window_request_mouse_capture(true);
-    else if (c != InputContext::Gameplay && was == InputContext::Gameplay) gpu::window_request_mouse_capture(false);
+    bool playing = c == InputContext::Gameplay;
+    if (playing != (was == InputContext::Gameplay)) {
+      gpu::set_preview_gameplay(playing);
+      gpu::window_request_mouse_capture(playing);
+    }
     gpu::window_refresh_cursor();
   }
   std::deque<Event> events;

@@ -26,6 +26,7 @@
 #include "runtime/gpu/d3d11_device.h"
 #include "runtime/gpu/display.h"
 #include "runtime/gpu/shader_warm.h"
+#include "runtime/gpu/submit.h"
 #include "runtime/gpu/window.h"
 #include "runtime/rsx/rsx.h"
 #include "runtime/settings.h"
@@ -374,6 +375,7 @@ int main(int argc, char** argv) {
           (unsigned long long)ppu::granule_conflicts());
     rsx::dump();
     dump_hle_stats();
+    gpu::submit_shutdown();
     log_flush();
     ExitProcess(0);
   };
