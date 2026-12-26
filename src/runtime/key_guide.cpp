@@ -78,6 +78,7 @@ bool controller(Icons& out, PadInput input, const Source& source) {
     return true;
   }
   if (!source.setup) {
+    if (source.missing >> input & 1) return true;
     auto c = position(input);
     if (!c) return false;
     out.push_back({Kind::Game, 0, 0, false, *c});
@@ -131,7 +132,11 @@ std::string pad_name(Control c, const PadLabels& labels, Glyphs set = Glyphs::Nu
       (set == Glyphs::Numbers || (set == Glyphs::Nintendo && labels.style == Switch)))
     return std::string(labels.face[input]);
   if (set == Glyphs::Numbers) set = pictures(labels.style);
-  if (set == Glyphs::Nintendo) return sw[i];
+  if (set == Glyphs::Nintendo) {
+    if (labels.style == Snes && c == Control::Start) return "START";
+    if (labels.style == Snes && c == Control::Select) return "SELECT";
+    return sw[i];
+  }
   if (set == Glyphs::Xbox) {
     if (labels.style == Xbox360 && c == Control::Start) return "START";
     if (labels.style == Xbox360 && c == Control::Select) return "BACK";
@@ -146,13 +151,22 @@ std::string pad_name(Control c, const PadLabels& labels, Glyphs set = Glyphs::Nu
 
 }  // namespace
 
+bool snes_named(std::string_view name) {
+  std::string lower(name);
+  for (char& ch : lower)
+    if (ch >= 'A' && ch <= 'Z') ch += 'a' - 'A';
+  for (std::string_view word : {"snes", "super nintendo", "super famicom", "sfc30", "sn30"})
+    if (lower.find(word) != std::string::npos) return true;
+  return false;
+}
+
 Glyphs pictures(PadStyle style, Glyphs choice) {
   if (choice != Glyphs::Auto) return choice;
   using enum PadStyle;
   switch (style) {
     case Joystick: return Glyphs::Numbers;
     case PS3: case PS4: case PS5: return Glyphs::PlayStation;
-    case Switch: return Glyphs::Nintendo;
+    case Switch: case Snes: return Glyphs::Nintendo;
     default: return Glyphs::Xbox;
   }
 }

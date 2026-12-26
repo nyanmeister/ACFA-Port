@@ -2525,7 +2525,7 @@ void guide_cap(const keyguide::Icon& icon, float x, float y, float width, bool p
   rounded_fill(x, y - 11, x + width, y + 11, radius);
   color(0.15f);
   rounded_fill(x + 1.5f, y - 9.5f, x + width - 1.5f, y + 9.5f, radius - 1.5f);
-  if (pill && icon.glyphs == keyguide::Glyphs::Nintendo) {
+  if (pill && icon.glyphs == keyguide::Glyphs::Nintendo && (icon.key == "+" || icon.key == "-")) {
     float mid = x + width / 2;
     color(0.95f);
     fill_rect(mid - 6, y - 1, mid + 6, y + 1);

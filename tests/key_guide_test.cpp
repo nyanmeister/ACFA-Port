@@ -180,6 +180,13 @@ void pictures_for_pads() {
   CHECK(pictures(Xbox360) == Glyphs::Xbox);
   CHECK(pictures(Xbox) == Glyphs::Xbox);
   CHECK(pictures(Switch) == Glyphs::Nintendo);
+  CHECK(pictures(Snes) == Glyphs::Nintendo);
+  CHECK(pictures(Snes, Glyphs::Xbox) == Glyphs::Xbox);
+  CHECK(snes_named("NEXT SNES Controller"));
+  CHECK(snes_named("8BitDo SN30 Gamepad"));
+  CHECK(snes_named("Super Famicom pad"));
+  CHECK(!snes_named("Xbox 360 Controller"));
+  CHECK(!snes_named("Nintendo Switch Pro Controller"));
   CHECK(pictures(Standard) == Glyphs::Xbox);
   CHECK(pictures(Unknown) == Glyphs::Xbox);
   CHECK(pictures(Joystick) == Glyphs::Numbers);
@@ -199,6 +206,30 @@ void pictures_for_pads() {
   pills(Xbox360, "START", "BACK");
   pills(Xbox, "MENU", "VIEW");
   pills(Switch, "+", "-");
+  pills(Snes, "START", "SELECT");
+  {
+    // A SNES pad: letters as printed (B south, A east, Y west, X north), L and R, and nothing
+    // for the triggers, sticks and stick clicks it does not have.
+    auto pad = s;
+    pad.labels = {Snes};
+    using namespace bindings;
+    pad.missing = u64(1) << kPadLT | u64(1) << kPadRT | u64(1) << kPadLS | u64(1) << kPadRS |
+                  u64(1) << kPadLeftX | u64(1) << kPadLeftY | u64(1) << kPadRightX | u64(1) << kPadRightY;
+    CHECK(display_row(u"f", pad).at(0).key == "B");
+    CHECK(display_row(u"e", pad).at(0).key == "A");
+    CHECK(display_row(u"g", pad).at(0).key == "X");
+    CHECK(display_row(u"h", pad).at(0).key == "Y");
+    CHECK(display_row(u"i", pad).at(0).key == "R");
+    CHECK(display_row(u"k", pad).at(0).key == "L");
+    for (auto control : {R2, L2, R3, L3, RightStick, LeftStick}) {
+      auto r = resolve(control, pad);
+      CHECK(r && r->empty());
+    }
+    CHECK(display_row(u"j", pad).at(0).kind == Kind::Dash);
+    auto full = pad;
+    full.missing = 0;
+    CHECK(resolve(R2, full) == Icons{game(R2)});
+  }
   s.labels.face = {"B", "A", "Y", "X"};
   auto east = display_row(u"e", s).at(0);
   CHECK(east.key == "A" && east.glyphs == Glyphs::Nintendo);

@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.7.6-linux.12 (2026-12-26)
+
+- **The KEY GUIDE knows what a gamepad lacks.** A pad without sticks, triggers or stick clicks
+  (a SNES-style pad) showed pictures of them anyway; those actions now show a dash, as any
+  action with no input does.
+- SNES-style pads (by name: SNES, SN30, SFC30, Super Famicom) get Nintendo letters as printed
+  on them (B at the bottom, A on the right), L and R, START and SELECT. AUTO under BUTTON
+  PICTURES says AUTO: NINTENDO for them.
+
 ## 0.7.6-linux.11 (2026-12-26)
 
 - **The KEY GUIDE draws your controller's own buttons.** A PlayStation pad gets the shapes in

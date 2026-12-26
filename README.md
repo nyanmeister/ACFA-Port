@@ -139,7 +139,7 @@ All keys can be changed in game under **SYSTEM > PC SETTINGS**, which also shows
 
 Press **START** (Tab by default) to see the controls for the current menu. The **KEY GUIDE** and the strip at the top right follow the last device you used, even with the guide open. They show keys, mouse buttons or controller pictures. A dash means nothing is bound.
 
-**CONTROLLERS > BUTTON PICTURES** defaults to **AUTO**. PlayStation pads get PlayStation shapes, Xbox pads get Xbox letters, and Switch Pro controllers and Joy-Cons get Nintendo letters. Other gamepads use Xbox pictures. A joystick that needs a setup to work gets **NUMBERS**, which shows button numbers, hat directions and axes. On a gamepad without a saved setup, **NUMBERS** shows button names.
+**CONTROLLERS > BUTTON PICTURES** defaults to **AUTO**. PlayStation pads get PlayStation shapes, Xbox pads get Xbox letters, and Switch Pro controllers and Joy-Cons get Nintendo letters. SNES-style pads get Nintendo letters with START and SELECT. Other gamepads use Xbox pictures. A control the pad does not have (a SNES pad has no sticks, triggers or stick clicks) shows a dash. A joystick that needs a setup to work gets **NUMBERS**, which shows button numbers, hat directions and axes. On a gamepad without a saved setup, **NUMBERS** shows button names.
 
 Pictures follow the positions you set **IN A MISSION**, even when you use a button for something else **IN MENUS**. For example, if button 1 is CROSS and button 6 is R2 in missions, and you choose button 6 for CROSS in menus, **Enter** shows **RT** with Xbox pictures. An input with no mission position keeps its number, hat direction or axis.
 

@@ -19,7 +19,9 @@ std::optional<Control> from_glyph(char16_t glyph);
 
 enum class Glyphs { Auto, PlayStation, Xbox, Nintendo, Numbers };
 inline constexpr std::string_view glyph_names[] = {"auto", "playstation", "xbox", "nintendo", "numbers"};
-enum class PadStyle { Joystick, Unknown, Standard, Xbox, Xbox360, PS3, PS4, PS5, Switch };
+enum class PadStyle { Joystick, Unknown, Standard, Xbox, Xbox360, PS3, PS4, PS5, Switch, Snes };
+// A SNES-style pad prints Nintendo's letters but SDL knows it only as a standard gamepad.
+bool snes_named(std::string_view name);
 Glyphs pictures(PadStyle style, Glyphs choice = Glyphs::Auto);
 
 enum class Kind { Key, MouseButton, Wheel, Button, Hat, Axis, Game, Label, Dash };
@@ -53,6 +55,7 @@ struct Source {
   PadLabels labels;
   Glyphs choice = Glyphs::Auto;
   u32 extras = ~0u;  // available PadInput bits from Guide on (unknown: keep the row if needed)
+  u64 missing = 0;   // PadInput bits a gamepad without a saved setup lacks: those controls show a dash
 };
 
 // nullopt asks for PS3 names. An empty list is a known unassigned control.

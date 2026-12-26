@@ -46,6 +46,7 @@ struct Pad {
   keyguide::PadLabels labels;
   bool guide_known = true;
   u32 extras = 0;  // available buttons in PadInput bits
+  u64 missing = 0;  // PadInput bits SDL's layout for this pad has nothing for
   std::string name, guid;
   XINPUT_GAMEPAD first{};  // the state when it was found
   XINPUT_GAMEPAD last{};
@@ -151,7 +152,10 @@ keyguide::PadStyle pad_style(u32 id, const std::string& guid) {
   if (auto it = g_original.find(guid); it != g_original.end()) return it->second;
   if (!SDL_IsGamepad(id)) return Joystick;
   switch (SDL_GetGamepadTypeForID(id)) {
-    case SDL_GAMEPAD_TYPE_STANDARD: return Standard;
+    case SDL_GAMEPAD_TYPE_STANDARD: {
+      const char* name = SDL_GetGamepadNameForID(id);
+      return name && keyguide::snes_named(name) ? Snes : Standard;
+    }
     case SDL_GAMEPAD_TYPE_XBOXONE: return Xbox;
     case SDL_GAMEPAD_TYPE_XBOX360: return Xbox360;
     case SDL_GAMEPAD_TYPE_PS3: return PS3;
@@ -163,6 +167,31 @@ keyguide::PadStyle pad_style(u32 id, const std::string& guid) {
     case SDL_GAMEPAD_TYPE_NINTENDO_SWITCH_JOYCON_PAIR: return Switch;
     default: return Unknown;
   }
+}
+
+// What the pad's layout cannot produce (a SNES pad: triggers, sticks, stick clicks).
+u64 missing_inputs(SDL_Gamepad* pad) {
+  using namespace bindings;
+  constexpr struct { SDL_GamepadButton button; PadInput input; } buttons[] = {
+      {SDL_GAMEPAD_BUTTON_SOUTH, kPadA}, {SDL_GAMEPAD_BUTTON_EAST, kPadB}, {SDL_GAMEPAD_BUTTON_WEST, kPadX},
+      {SDL_GAMEPAD_BUTTON_NORTH, kPadY}, {SDL_GAMEPAD_BUTTON_LEFT_SHOULDER, kPadLB},
+      {SDL_GAMEPAD_BUTTON_RIGHT_SHOULDER, kPadRB}, {SDL_GAMEPAD_BUTTON_LEFT_STICK, kPadLS},
+      {SDL_GAMEPAD_BUTTON_RIGHT_STICK, kPadRS}, {SDL_GAMEPAD_BUTTON_BACK, kPadBack},
+      {SDL_GAMEPAD_BUTTON_START, kPadStart}, {SDL_GAMEPAD_BUTTON_DPAD_UP, kPadDpadUp},
+      {SDL_GAMEPAD_BUTTON_DPAD_DOWN, kPadDpadDown}, {SDL_GAMEPAD_BUTTON_DPAD_LEFT, kPadDpadLeft},
+      {SDL_GAMEPAD_BUTTON_DPAD_RIGHT, kPadDpadRight},
+  };
+  constexpr struct { SDL_GamepadAxis axis; PadInput input; } axes[] = {
+      {SDL_GAMEPAD_AXIS_LEFT_TRIGGER, kPadLT}, {SDL_GAMEPAD_AXIS_RIGHT_TRIGGER, kPadRT},
+      {SDL_GAMEPAD_AXIS_LEFTX, kPadLeftX}, {SDL_GAMEPAD_AXIS_LEFTY, kPadLeftY},
+      {SDL_GAMEPAD_AXIS_RIGHTX, kPadRightX}, {SDL_GAMEPAD_AXIS_RIGHTY, kPadRightY},
+  };
+  u64 missing = 0;
+  for (auto b : buttons)
+    if (!SDL_GamepadHasButton(pad, b.button)) missing |= u64(1) << b.input;
+  for (auto a : axes)
+    if (!SDL_GamepadHasAxis(pad, a.axis)) missing |= u64(1) << a.input;
+  return missing;
 }
 
 keyguide::PadLabels button_labels(SDL_Gamepad* pad, keyguide::PadStyle style) {
@@ -450,6 +479,7 @@ void update_list() {
     p.guid = guid;
     for (auto b : kExtraButtons)
       if (SDL_GamepadHasButton(g, b.button)) p.extras |= b.extra << bindings::kPadGuide;
+    p.missing = missing_inputs(g);
     configure_menu(p, id, guid);
     name = SDL_GetGamepadName(g);
     p.name = name ? name : "controller";
@@ -578,6 +608,7 @@ bool guide_layout(keyguide::Source& source) {
   source.labels = it->second.labels;
   source.choice = settings::pad_glyphs(it->second.guid);
   source.extras = it->second.extras;
+  source.missing = it->second.missing;
   return true;
 }
 
