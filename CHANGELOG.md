@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.7.6-linux.13 (2026-12-26)
+
+- **Keyboard and mouse keep the KEY GUIDE while you are using them.** With a stick beside the
+  keyboard (a keypad's thumb stick and a mouse), every nudge of the stick used to switch the
+  panel to that stick's pictures. Now a controller takes the guide from keyboard and mouse only
+  after they have been quiet for ten seconds; a key, a click or the wheel takes it back at
+  once. Between two controllers it still follows the last press at once.
+
 ## 0.7.6-linux.12 (2026-12-26)
 
 - **The KEY GUIDE knows what a gamepad lacks.** A pad without sticks, triggers or stick clicks

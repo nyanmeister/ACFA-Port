@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <atomic>
+#include <chrono>
 #include <cmath>
 #include <cstdlib>
 
@@ -12,7 +13,7 @@ using namespace bindings;
 using pads::Setup;
 using Icons = std::vector<Icon>;
 
-std::atomic<u32> g_last{0};
+DeviceChoice g_choice;
 
 // The named input whose physical position the game's picture represents.
 constexpr struct {
@@ -313,10 +314,26 @@ std::vector<Placement> layout(Guide guide, std::span<const RowSize> rows) {
   return result;
 }
 
-u32 last_device() { return g_last.load(); }
-void note_keyboard_mouse() { g_last = 0; }
+void DeviceChoice::keys(s64 now_ms) {
+  keys_at_ = now_ms;
+  device_ = 0;
+}
+// A mouse nudged by someone who plays with a controller only must not make the controller wait.
+void DeviceChoice::mouse_moved(s64 now_ms) {
+  if (keys_at_ != kNever) keys_at_ = now_ms;
+}
+void DeviceChoice::controller(u32 device, s64 now_ms) {
+  if (device_ != 0 || now_ms - keys_at_ >= kKeyboardHoldMs) device_ = device;
+}
 
-void Activity::sample(u32 device, const pads::RawState& state) {
+u32 last_device() { return g_choice.device(); }
+s64 guide_clock_ms() {
+  return std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now().time_since_epoch()).count();
+}
+void note_keyboard_mouse(s64 now_ms) { g_choice.keys(now_ms); }
+void note_mouse_motion(s64 now_ms) { g_choice.mouse_moved(now_ms); }
+
+void Activity::sample(u32 device, const pads::RawState& state, s64 now_ms) {
   bool pressed = false;
   auto edges = [&](const auto& current, auto& previous) {
     if (current.size() == previous.size())
@@ -337,7 +354,7 @@ void Activity::sample(u32 device, const pads::RawState& state) {
       armed_[i] = false;
     }
   }
-  if (pressed) g_last = device;
+  if (pressed) g_choice.controller(device, now_ms);
 }
 
 }  // namespace rt::keyguide

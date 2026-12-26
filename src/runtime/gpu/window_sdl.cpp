@@ -373,6 +373,7 @@ void on_mouse_button(const SDL_MouseButtonEvent& e, bool dialog, bool overlay) {
 }
 
 void on_mouse_motion(const SDL_MouseMotionEvent& e, bool dialog, bool overlay) {
+  if (!input_isolated()) keyguide::note_mouse_motion();
   if (g_mouse_captured) {
     // Unaccelerated device counts (SDL's default for relative mode), fractions carried over.
     g_rest_x += e.xrel;

@@ -382,42 +382,84 @@ void setting() {
 }
 
 void devices() {
+  // Times in ms. The keyboard holds the guide for kKeyboardHoldMs after its last press.
   Activity stick, pad;
-  note_keyboard_mouse();
+  s64 t0 = 1000000;
+  note_keyboard_mouse(t0);
   rt::pads::RawState raw{{32000}, {0}, {0}};
-  stick.sample(17, raw);
+  stick.sample(17, raw, t0 + 20000);
   raw.axes[0] = 31990;
-  stick.sample(17, raw);
-  CHECK(last_device() == 0);
+  stick.sample(17, raw, t0 + 20000);
+  CHECK(last_device() == 0);  // a throttle resting at its end is not a press
   raw.buttons[0] = 1;
-  stick.sample(17, raw);
+  stick.sample(17, raw, t0 + 20000);
   CHECK(last_device() == 17);
-  note_keyboard_mouse();
+  note_keyboard_mouse(t0 + 30000);
   raw.axes[0] = 32000;
-  stick.sample(17, raw);
+  stick.sample(17, raw, t0 + 50000);
   raw.buttons[0] = 0;
-  stick.sample(17, raw);
+  stick.sample(17, raw, t0 + 50000);
   CHECK(last_device() == 0);
-  pad.sample(23, {{0}, {}, {}});
-  pad.sample(23, {{-8000}, {}, {}});
+  pad.sample(23, {{0}, {}, {}}, t0 + 50000);
+  pad.sample(23, {{-8000}, {}, {}}, t0 + 50000);
   CHECK(last_device() == 0);
-  pad.sample(23, {{-18000}, {}, {}});
+  pad.sample(23, {{-18000}, {}, {}}, t0 + 50000);
   CHECK(last_device() == 23);
   raw.hats[0] = 1;
-  stick.sample(17, raw);
-  pad.sample(23, {{-20000}, {}, {}});
+  stick.sample(17, raw, t0 + 50001);  // controller to controller: at once
+  pad.sample(23, {{-20000}, {}, {}}, t0 + 50001);
   CHECK(last_device() == 17);
-  pad.sample(23, {{0}, {}, {}});
-  pad.sample(23, {{19000}, {}, {}});
+  pad.sample(23, {{0}, {}, {}}, t0 + 50002);
+  pad.sample(23, {{19000}, {}, {}}, t0 + 50002);
   CHECK(last_device() == 23);
   raw.hats[0] = 3;  // up to up-right, still held
-  stick.sample(17, raw);
+  stick.sample(17, raw, t0 + 50003);
   CHECK(last_device() == 23);
   raw.hats[0] = 0;
-  stick.sample(17, raw);
+  stick.sample(17, raw, t0 + 50004);
   raw.hats[0] = 2;
-  stick.sample(17, raw);
+  stick.sample(17, raw, t0 + 50004);
   CHECK(last_device() == 17);
+
+  // A stick beside the keyboard: the keyboard keeps the guide while it is in use.
+  s64 k = t0 + 100000;
+  note_keyboard_mouse(k);
+  auto press = [&](Activity& a, u32 device, s64 at) {
+    a.sample(device, {{0}, {}, {0}}, at);
+    a.sample(device, {{0}, {}, {1}}, at);
+  };
+  Activity thumb;
+  press(thumb, 31, k + 5000);
+  CHECK(last_device() == 0);  // five seconds after a key: held
+  press(thumb, 31, k + 9999);
+  CHECK(last_device() == 0);
+  press(thumb, 31, k + 10000);
+  CHECK(last_device() == 31);  // ten seconds of quiet keys: the stick takes it
+  note_mouse_motion(k + 10500);  // moving the mouse does not take it back
+  CHECK(last_device() == 31);
+  press(pad, 23, k + 10600);  // nor does it make another controller wait
+  CHECK(last_device() == 23);
+  note_keyboard_mouse(k + 20000);
+  note_mouse_motion(k + 29000);  // but it counts as use while the keyboard has the guide
+  press(thumb, 31, k + 31000);
+  CHECK(last_device() == 0);
+  press(thumb, 31, k + 38999);
+  CHECK(last_device() == 0);
+  press(thumb, 31, k + 39000);
+  CHECK(last_device() == 31);
+
+  // Someone who never touches the keyboard: a nudged mouse does not make the controller wait.
+  DeviceChoice fresh;
+  fresh.mouse_moved(5000);
+  fresh.controller(23, 5100);
+  CHECK(fresh.device() == 23);
+  DeviceChoice typed;
+  typed.keys(1000);
+  typed.mouse_moved(5000);
+  typed.controller(23, 12000);  // seven seconds after the mouse moved
+  CHECK(typed.device() == 0);
+  typed.controller(23, 15000);
+  CHECK(typed.device() == 23);
 }
 
 }  // namespace

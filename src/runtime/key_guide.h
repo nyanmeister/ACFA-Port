@@ -1,6 +1,7 @@
 // Menu guide for fresh presses on one device. Take one Source for the whole panel.
 #pragma once
 #include <array>
+#include <atomic>
 #include <optional>
 #include <span>
 #include <string>
@@ -84,12 +85,32 @@ std::vector<Placement> layout(Guide guide, std::span<const RowSize> rows);
 u32 last_device();
 Source current_source();
 
-void note_keyboard_mouse();
+// Keyboard and mouse keep the guide this long after their last press. With a stick used beside
+// them (a keypad's thumb stick with a mouse) the pictures would otherwise flip at every nudge
+// (asked 2026-12-26). A controller press takes the guide at once from another controller, and
+// from the keyboard once the keyboard has been quiet this long.
+inline constexpr s64 kKeyboardHoldMs = 10000;
+class DeviceChoice {
+ public:
+  void keys(s64 now_ms);                       // a key or mouse button went down, or the wheel turned
+  void mouse_moved(s64 now_ms);                // counts as use once a key or button has been pressed
+  void controller(u32 device, s64 now_ms);     // a fresh press on that controller
+  u32 device() const { return device_.load(); }  // 0 keyboard and mouse
+
+ private:
+  static constexpr s64 kNever = INT64_MIN / 2;
+  std::atomic<u32> device_{0};
+  std::atomic<s64> keys_at_{kNever};
+};
+s64 guide_clock_ms();
+void note_keyboard_mouse(s64 now_ms = guide_clock_ms());
+// Mouse movement does not take the guide, but while the keyboard and mouse have it, it counts as use.
+void note_mouse_motion(s64 now_ms = guide_clock_ms());
 // One per controller, before the merge. Digital inputs are physical so a hat counts
 // once until centred. Stick and trigger travel is dead-zone filtered, scaled to 32767.
 class Activity {
  public:
-  void sample(u32 device, const pads::RawState& state);
+  void sample(u32 device, const pads::RawState& state, s64 now_ms = guide_clock_ms());
 
  private:
   std::vector<u8> buttons_, hats_, armed_;

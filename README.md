@@ -137,7 +137,7 @@ All keys can be changed in game under **SYSTEM > PC SETTINGS**, which also shows
 
 ## Key guide
 
-Press **START** (Tab by default) to see the controls for the current menu. The **KEY GUIDE** and the strip at the top right follow the last device you used, even with the guide open. They show keys, mouse buttons or controller pictures. A dash means nothing is bound.
+Press **START** (Tab by default) to see the controls for the current menu. The **KEY GUIDE** and the strip at the top right follow the last device you used, even with the guide open. Keyboard and mouse keep it for ten seconds after their last key, click or mouse movement, so a stick used beside them (a keypad's thumb stick with a mouse) does not flip the pictures at every nudge. They show keys, mouse buttons or controller pictures. A dash means nothing is bound.
 
 **CONTROLLERS > BUTTON PICTURES** defaults to **AUTO**. PlayStation pads get PlayStation shapes, Xbox pads get Xbox letters, and Switch Pro controllers and Joy-Cons get Nintendo letters. SNES-style pads get Nintendo letters with START and SELECT. Other gamepads use Xbox pictures. A control the pad does not have (a SNES pad has no sticks, triggers or stick clicks) shows a dash. A joystick that needs a setup to work gets **NUMBERS**, which shows button numbers, hat directions and axes. On a gamepad without a saved setup, **NUMBERS** shows button names.
 
