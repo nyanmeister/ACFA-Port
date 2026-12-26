@@ -6,6 +6,7 @@
 #pragma once
 #include <filesystem>
 #include <string>
+#include <string_view>
 #include <vector>
 
 #include "common/ini.h"
@@ -79,12 +80,17 @@ void write_game(Ini& ini, const Game& g);
 // [online]: play with other copies of this port (runtime online/online.h). Off unless enabled.
 struct Online {
   bool enabled = false;
-  std::string name;  // shown to other players; its letters and digits are the player's id
+  std::string name;  // shown to other players; empty uses Lynx
   int port = 3658;   // local UDP port, and the default port of the peers
   std::string bind;  // local address ("" = every interface)
   std::vector<std::string> peers;  // the other players' addresses
   bool lan = true;   // search the local network too
+  bool confirmed = false;  // the player accepted the one-time question in PC SETTINGS
+
+  std::string player_name() const { return name.empty() ? "Lynx" : name; }
 };
+int online_port(std::string_view text);  // 0 outside the range 1024-65535
 Online read_online(const Ini& ini);
+void write_online(Ini& ini, const Online& o);
 
 }  // namespace acfa::settings

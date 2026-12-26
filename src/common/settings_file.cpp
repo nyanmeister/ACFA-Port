@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <cctype>
+#include <charconv>
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
@@ -80,13 +81,15 @@ const char* const kOnline =
     "# a search asks the players listed under peers (and, with lan, the local network). Every player\n"
     "# must be able to reach every other on the UDP port, as on a LAN or a VPN.\n"
     "enabled = false\n"
-    "# Your name for the other players (letters and digits of it must differ from theirs)\n"
+    "# PC SETTINGS remembers when you agree to turn on online play, even if you turn it off again\n"
+    "confirmed = false\n"
+    "# Choose a different name from the other players (1-16 letters, digits, - or _, empty uses Lynx)\n"
     "name =\n"
     "# The other players: addresses or names, separated by commas, each with :port if not the one below\n"
     "peers =\n"
     "# Search the local network as well, and answer players on private addresses not listed above\n"
     "lan = true\n"
-    "# UDP port, and the local address to use (empty: all)\n"
+    "# UDP port (1024-65535), and the local address to use (empty: all)\n"
     "port = 3658\n"
     "bind =\n";
 
@@ -366,6 +369,10 @@ Ini load_or_create(const std::filesystem::path& file, std::vector<std::string>* 
     if (!ini.has_section("gamepad")) append(std::string(kGamepadHead) + kGamepadDefaults);
     if (!ini.has_section("game")) append(kGame);
     if (!ini.has_section("online")) append(kOnline);
+    if (!ini.get("online", "confirmed")) {
+      ini.set("online", "confirmed", "false");
+      changed = true;
+    }
     // Keys added to [game] since the file was written, with their defaults.
     for (const auto& [k, v] : Ini::parse(kGame).entries("game")) {
       if (ini.get("game", k)) continue;
@@ -460,11 +467,19 @@ Game read_game(const Ini& ini) {
   return g;
 }
 
+int online_port(std::string_view text) {
+  if (text.empty() || text.size() > 5) return 0;
+  int port = 0;
+  auto [end, error] = std::from_chars(text.data(), text.data() + text.size(), port);
+  return error == std::errc{} && end == text.data() + text.size() && port >= 1024 && port <= 65535 ? port : 0;
+}
+
 Online read_online(const Ini& ini) {
   Online o;
   o.enabled = truthy(ini.get_or("online", "enabled", "false"));
+  o.confirmed = truthy(ini.get_or("online", "confirmed", "false"));
   o.name = ini.get_or("online", "name", "");
-  if (int p = std::atoi(ini.get_or("online", "port", "3658").c_str()); p > 0 && p < 65536) o.port = p;
+  if (int p = online_port(ini.get_or("online", "port", ""))) o.port = p;
   o.bind = ini.get_or("online", "bind", "");
   o.lan = truthy(ini.get_or("online", "lan", "true"));
   std::istringstream items(ini.get_or("online", "peers", ""));
@@ -474,6 +489,18 @@ Online read_online(const Ini& ini) {
     if (!item.empty()) o.peers.push_back(item);
   }
   return o;
+}
+
+void write_online(Ini& ini, const Online& o) {
+  std::string players;
+  for (const auto& p : o.peers) players += (players.empty() ? "" : ", ") + p;
+  ini.set("online", "enabled", o.enabled ? "true" : "false");
+  ini.set("online", "confirmed", o.confirmed ? "true" : "false");
+  ini.set("online", "name", o.name);
+  ini.set("online", "port", std::to_string(o.port));
+  ini.set("online", "bind", o.bind);
+  ini.set("online", "peers", players);
+  ini.set("online", "lan", o.lan ? "true" : "false");
 }
 
 void write_game(Ini& ini, const Game& g) {

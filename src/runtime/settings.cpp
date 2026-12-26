@@ -16,7 +16,7 @@ namespace {
 
 using acfa::settings::Mode;
 
-std::mutex g_mu;  // g_display, g_game, the live grade and the file; never held while calling into the window
+std::mutex g_mu;  // settings, the live grade and the file; never held while calling into the window
 std::atomic<bool> g_grade_changed{true};
 std::string g_file;
 acfa::settings::Display g_display;
@@ -26,14 +26,16 @@ Mode g_last_full = Mode::Borderless;  // what F11 / Alt+Enter switch to from a w
 
 // Re-reads the file (it may have been edited since), changes the given values and saves it.
 template <class F>
-void update_file(F&& change) {
-  if (g_file.empty()) return;
+bool update_file(F&& change) {
+  if (g_file.empty()) return false;
   try {
     acfa::Ini ini = acfa::Ini::load(g_file);
     change(ini);
     ini.save(g_file);
+    return true;
   } catch (const std::exception& e) {
     LOG_W("settings", "not saved: %s", e.what());
+    return false;
   }
 }
 
@@ -68,6 +70,17 @@ acfa::settings::Display display() {
 acfa::settings::Online online() {
   std::lock_guard lk(g_mu);
   return g_online;
+}
+
+bool set_online(const acfa::settings::Online& o) {
+  {
+    std::lock_guard lk(g_mu);
+    if (!update_file([&](acfa::Ini& ini) { acfa::settings::write_online(ini, o); })) return false;
+    g_online = o;
+  }
+  LOG_I("settings", "online play %s (next start), name '%s', UDP port %d, local search %s, %zu players",
+        o.enabled ? "on" : "off", o.player_name().c_str(), o.port, o.lan ? "on" : "off", o.peers.size());
+  return true;
 }
 
 acfa::settings::Game game() {

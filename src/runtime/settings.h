@@ -1,6 +1,6 @@
 // The shared settings file at run time (common/settings_file.h): loaded at startup, changed by
 // the PC SETTINGS screen (ui/overlay.h) and the window's own keys (F11 / Alt+Enter, resizing),
-// applied at once and saved after each change.
+// saved after each change. Online settings apply at the next start.
 #pragma once
 #include <string>
 #include <vector>
@@ -42,7 +42,8 @@ void save_bindings();
 // its scripts).
 acfa::settings::Game game();
 void set_game(const acfa::settings::Game& g);
-acfa::settings::Online online();  // [online], as read at startup
+acfa::settings::Online online();  // [online] for the next start
+bool set_online(const acfa::settings::Online& o);  // false if the change could not be saved
 // [gamepad] background: controllers drive the game while another window has the focus.
 void set_pad_background(bool on);
 

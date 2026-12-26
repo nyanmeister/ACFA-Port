@@ -18,7 +18,9 @@
 #include <atomic>
 #include <chrono>
 #include <cmath>
+#include <future>
 #include <mutex>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -31,6 +33,7 @@
 #include "runtime/gpu/window.h"
 #include "runtime/input.h"
 #include "runtime/log.h"
+#include "runtime/online/session.h"
 #include "runtime/settings.h"
 #include "runtime/sysdialog.h"
 
@@ -41,9 +44,10 @@ using Clock = std::chrono::steady_clock;
 
 // ---------------------------------------------------------------------------------------------
 // Rows rebuilt from the live settings after every change.
-enum class Kind { Choice, Slider, Binding, Buttons };
+enum class Kind { Choice, Action, Slider, Binding, Buttons };
 enum Id { kFps, kMode, kMonitor, kWindow, kFsResolution, kFsRefresh, kRenderScale, kGrade, kGradeStrength,
-          kMouseMode, kSensitivityX, kSensitivityY, kInvertX, kInvertY, kArenaFixes, kSkipIntro, kPadBackground, kBind, kButtons };
+          kMouseMode, kSensitivityX, kSensitivityY, kInvertX, kInvertY, kArenaFixes, kSkipIntro, kPadBackground, kBind, kButtons,
+          kOnlinePlay, kPlayerName, kPort, kLocalSearch, kPlayers, kOnlineStatus };
 constexpr const char* kGrades[] = {"off", "horizon", "ember", "clarity"};
 
 struct Row {
@@ -60,9 +64,10 @@ struct Row {
   std::string slots[2];                          // Binding: input names ("" = none)
 };
 
-const char* const kPages[] = {"DISPLAY", "KEYBOARD / MOUSE", "MENU KEYS", "GAME"};
-constexpr int kPageCount = 4;
+const char* const kPages[] = {"DISPLAY", "KEYBOARD / MOUSE", "MENU KEYS", "GAME", "ONLINE"};
+constexpr int kPageCount = int(std::size(kPages));
 constexpr int kGamePage = 3;
+constexpr int kOnlinePage = 4;
 
 // Action names of the pad controls under the game's SIMPLE layout (GAME_NOTES), and the control.
 struct ControlText {
@@ -146,6 +151,10 @@ int g_client_w = 1280, g_client_h = 720;
 bool g_drag_slider = false;
 std::atomic<u16> g_suppress[4];
 u16 g_pad_held = 0;  // controller buttons held during the last poll (window thread)
+// System dialogs wait for input from the window thread. Only the worker waits, and the window
+// thread takes the result in tick() before letting the page handle input again.
+using acfa::settings::Online;
+std::future<std::optional<Online>> g_online_edit;
 
 // A display mode, or an exclusive fullscreen resolution or refresh rate, chosen on the screen: shown
 // at once, applied once the choice has rested kDisplaySettle seconds, or when the screen closes.
@@ -355,6 +364,38 @@ std::vector<Row> build_rows(int page) {
     pb.help = "Controllers drive the game while another window has the focus";
     rows.push_back(pb);
 #endif
+  } else if (page == kOnlinePage) {
+    const Online o = settings::online();
+    auto row = [&](Id id, const char* label, const char* help) -> Row& {
+      Row& r = rows.emplace_back();
+      r.id = id;
+      r.label = label;
+      r.help = help;
+      return r;
+    };
+    auto toggle = [&](Id id, const char* label, bool on, const char* help) {
+      Row& r = row(id, label, help);
+      r.options = {"OFF", "ON"};
+      r.index = on ? 1 : 0;
+    };
+    auto action = [&](Id id, const char* label, const std::string& value, const char* help) {
+      Row& r = row(id, label, help);
+      r.kind = Kind::Action;
+      r.value_note = value;
+    };
+    toggle(kOnlinePlay, "ONLINE PLAY", o.enabled, "Turn online play on or off the next time the game starts");
+    action(kPlayerName, "PLAYER NAME", o.player_name(),
+           "Choose a name other players will see. Use up to 16 letters, digits, - or _");
+    action(kPort, "PORT", std::to_string(o.port), "Set the UDP port on this computer (1024 to 65535, default 3658)");
+    toggle(kLocalSearch, "LOCAL SEARCH", o.lan, "Also find rooms and answer players on the local network");
+    std::string players = o.peers.empty() ? "ADD PLAYER" : o.peers.front();
+    if (o.peers.size() > 1) players += acfa::strprintf("  +%zu MORE", o.peers.size() - 1);
+    action(kPlayers, "PLAYERS", players, "Manage who can reach this computer and whose rooms you search for");
+    const bool active = online::active();
+    std::string status = active ? "ON" : "OFF";
+    if (active != o.enabled) status += o.enabled ? "   (ON NEXT START)" : "   (OFF NEXT START)";
+    action(kOnlineStatus, "ONLINE NOW", status, "All changes on this page take effect the next time the game starts");
+    rows.back().enabled = false;
   } else {
     bindings::MouseSettings ms = bindings::mouse();
     if (page == 1) {  // the mouse as the right stick (the default) or moving the camera
@@ -438,7 +479,7 @@ constexpr float kGradeRowR = 838;
 float arrow_right(Id id) { return grade_row(id) ? kGradeRowR - 30 : 1054; }
 float bar_right(Id id) { return arrow_right(id) - 31; }
 constexpr float kTabY = 34, kTabH = 30;
-constexpr float kTabX[kPageCount] = {536, 696, 944, 1094}, kTabW[kPageCount] = {150, 238, 140, 110};
+constexpr float kTabX[kPageCount] = {406, 566, 814, 964, 1084}, kTabW[kPageCount] = {150, 238, 140, 110, 120};
 constexpr float kButtonX[2] = {76, 287}, kButtonW = 199;
 
 struct Canvas {
@@ -532,8 +573,75 @@ void toast(const std::string& s) {
   g_toast_until = Clock::now() + std::chrono::seconds(3);
 }
 
+// The dialog keyboard supplies printable ASCII. Address lookup belongs to the next session.
+std::optional<Online> edit_online(Id id, Online o) {
+  if (id == kOnlinePlay) {
+    if (!sysdlg::confirm(acfa::strprintf(
+            "Turn on online play? Next time the game starts, it opens UDP port %d on this computer. "
+            "It exchanges game data only with the players listed here and, if LOCAL SEARCH is on, "
+            "with computers on your local network. It contacts no server.", o.port)))
+      return {};
+    o.enabled = o.confirmed = true;
+    return o;
+  }
+
+  std::u16string input;
+  constexpr const char* chars = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
+  if (id == kPlayerName) {
+    std::string name = o.player_name();
+    if (!sysdlg::text_input("Enter a player name (1 to 16 letters, digits, - or _).",
+                            std::u16string(name.begin(), name.end()), 16, &input)) return {};
+    o.name.assign(input.begin(), input.end());
+    if (o.name.empty() || o.name.find_first_not_of(chars) != std::string::npos) {
+      sysdlg::message("Use 1 to 16 letters, digits, - or _ for your player name.");
+      return {};
+    }
+  } else if (id == kPort) {
+    std::string port = std::to_string(o.port);
+    // Keep a sixth digit so an oversized port cannot be silently cut to a valid one.
+    if (!sysdlg::text_input("Enter a UDP port from 1024 to 65535.", std::u16string(port.begin(), port.end()), 6, &input)) return {};
+    o.port = acfa::settings::online_port(std::string(input.begin(), input.end()));
+    if (!o.port) {
+      sysdlg::message("The port must be a number from 1024 to 65535.");
+      return {};
+    }
+  } else if (id == kPlayers) {
+    if (!o.peers.empty()) {
+      std::vector<sysdlg::ListItem> items = {{"ADD PLAYER", "", "Enter another player's address."}};
+      for (const auto& p : o.peers) items.push_back({p, "", "Remove " + p + " from the list."});
+      int pick = sysdlg::choose("PLAYERS", items, 0);
+      if (pick < 0) return {};
+      if (pick > 0) {
+        o.peers.erase(o.peers.begin() + (pick - 1));
+        return o;
+      }
+    }
+    if (!sysdlg::text_input("Enter a player's address or computer name. Add the port if different, as in 192.168.1.2:3659.",
+                            {}, 64, &input)) return {};
+    std::string address(input.begin(), input.end());
+    size_t colon = address.find(':');
+    std::string host = address.substr(0, colon);
+    if (host.empty() || host.front() == '.' || host.find("..") != std::string::npos ||
+        host.find_first_not_of(std::string(chars) + ".") != std::string::npos ||
+        (colon != std::string::npos && !acfa::settings::online_port(address.substr(colon + 1)))) {
+      sysdlg::message("Enter one address or computer name, with an optional port from 1024 to 65535.");
+      return {};
+    }
+    if (std::find(o.peers.begin(), o.peers.end(), address) != o.peers.end()) {
+      sysdlg::message("This player is already listed.");
+      return {};
+    }
+    o.peers.push_back(address);
+  }
+  return o;
+}
+
 // ---------------------------------------------------------------------------------------------
 // Actions (window thread, g_mu held).
+void save_online(const Online& o) {
+  if (!settings::set_online(o)) toast("COULD NOT SAVE ONLINE SETTINGS");
+}
+
 void apply_choice(Row& r, int index) {
   if (!r.enabled || r.options.empty()) return;
   index = std::clamp(index, 0, int(r.options.size()) - 1);
@@ -619,6 +727,17 @@ void apply_choice(Row& r, int index) {
     case kPadBackground:
       settings::set_pad_background(index == 1);
       break;
+    case kOnlinePlay:
+    case kLocalSearch: {
+      Online o = settings::online();
+      if (r.id == kOnlinePlay && index == 1 && !o.confirmed) {
+        g_online_edit = std::async(std::launch::async, edit_online, r.id, o);
+        return;
+      }
+      (r.id == kOnlinePlay ? o.enabled : o.lan) = index == 1;
+      save_online(o);
+      break;
+    }
     default:
       break;
   }
@@ -695,6 +814,12 @@ void defaults() {
     settings::save_bindings();
   } else if (g_page == kGamePage) {
     settings::set_game(acfa::settings::Game{});
+  } else if (g_page == kOnlinePage) {
+    Online o = settings::online();
+    Online reset;
+    reset.confirmed = o.confirmed;
+    reset.bind = o.bind;
+    save_online(reset);
   } else {
     bindings::reset_defaults(bindings::Layer::Menu);
     settings::save_bindings();
@@ -733,11 +858,14 @@ void close_locked() {
 }
 
 void activate() {
-  if (g_focus < 0 || g_focus >= int(g_rows.size())) return;
+  if (g_online_edit.valid() || g_focus < 0 || g_focus >= int(g_rows.size())) return;
   Row& r = g_rows[size_t(g_focus)];
   switch (r.kind) {
     case Kind::Choice:
       apply_choice(r, r.index + 1 < int(r.options.size()) ? r.index + 1 : 0);
+      break;
+    case Kind::Action:
+      if (r.enabled) g_online_edit = std::async(std::launch::async, edit_online, r.id, settings::online());
       break;
     case Kind::Slider:
       break;
@@ -763,6 +891,8 @@ void horizontal(int d) {
   switch (r.kind) {
     case Kind::Choice:
       apply_choice(r, r.index + d);
+      break;
+    case Kind::Action:
       break;
     case Kind::Slider:
       if (r.id == kGradeStrength) {
@@ -843,6 +973,7 @@ Hit hit_test(int px, int py) {
   const Row& r = g_rows[size_t(i)];
   if (grade_row(r.id) && x >= kGradeRowR) return h;
   h.what = Hit::Row;
+  if (r.kind == Kind::Action) return h;
   if (r.kind == Kind::Binding) {
     for (int s = 0; s < 2; ++s)
       if (x >= kSlotX[s] && x < kSlotX[s] + kSlotW) {
@@ -934,7 +1065,8 @@ PadMode pad_mode() {
 bool on_key(u32 vk, bool down, bool repeat) {
   std::lock_guard<std::recursive_mutex> lk(g_mu);
   if (g_state != State::Open) return g_state != State::Closed;
-  if (!down) return true;
+  if (!down || g_online_edit.valid()) return true;
+  if (repeat && g_page == kOnlinePage && (vk == VK_LEFT || vk == VK_RIGHT)) return true;
   if (g_capturing) {
     if (repeat) return true;
     if (vk == VK_ESCAPE) g_capturing = false;
@@ -979,7 +1111,7 @@ bool on_key(u32 vk, bool down, bool repeat) {
 
 void on_mouse_move(int x, int y) {
   std::lock_guard<std::recursive_mutex> lk(g_mu);
-  if (g_state != State::Open || g_capturing) return;
+  if (g_state != State::Open || g_capturing || g_online_edit.valid()) return;
   update_client_size();
   Hit h = hit_test(x, y);
   if (g_drag_slider) {
@@ -996,7 +1128,7 @@ void on_mouse_move(int x, int y) {
 
 void on_mouse_button(int button, bool down, int x, int y) {
   std::lock_guard<std::recursive_mutex> lk(g_mu);
-  if (g_state != State::Open) return;
+  if (g_state != State::Open || g_online_edit.valid()) return;
   if (!down) {
     g_drag_slider = false;
     return;
@@ -1040,7 +1172,7 @@ void on_mouse_button(int button, bool down, int x, int y) {
     }
     case Hit::Row:
       g_focus = h.index;
-      if (g_rows[size_t(g_focus)].kind == Kind::Choice) activate();
+      if (g_rows[size_t(g_focus)].kind == Kind::Choice || g_rows[size_t(g_focus)].kind == Kind::Action) activate();
       break;
     default:
       break;
@@ -1049,7 +1181,7 @@ void on_mouse_button(int button, bool down, int x, int y) {
 
 void on_wheel(int delta) {
   std::lock_guard<std::recursive_mutex> lk(g_mu);
-  if (g_state != State::Open) return;
+  if (g_state != State::Open || g_online_edit.valid()) return;
   if (g_capturing) {
     capture_input(delta > 0 ? bindings::kWheelUp : bindings::kWheelDown);
     return;
@@ -1110,6 +1242,16 @@ void tick() {
                                                                  : 0;
   bool fresh = (pressed & (XINPUT_GAMEPAD_DPAD_UP | XINPUT_GAMEPAD_DPAD_DOWN | XINPUT_GAMEPAD_DPAD_LEFT | XINPUT_GAMEPAD_DPAD_RIGHT)) ||
                stick_pressed;
+  if (g_online_edit.valid()) {
+    // Track held buttons, but keep the answer (including a held direction) with the dialog.
+    g_repeat_dir = dir;
+    g_repeat_at = Clock::time_point::max();
+    if (g_online_edit.wait_for(std::chrono::seconds(0)) == std::future_status::ready) {
+      if (auto result = g_online_edit.get()) save_online(*result);
+      rebuild();
+    }
+    return;
+  }
   auto now = Clock::now();
   bool fire = false;
   if (dir && (fresh || dir != g_repeat_dir)) {
@@ -1126,6 +1268,7 @@ void tick() {
     else horizontal(dir == 3 ? -1 : 1);
   }
   if (pressed & XINPUT_GAMEPAD_A) activate();
+  if (g_online_edit.valid()) return;
   if (pressed & XINPUT_GAMEPAD_X) clear_slot();
   if (pressed & XINPUT_GAMEPAD_LEFT_SHOULDER) set_page(g_page - 1);
   if (pressed & XINPUT_GAMEPAD_RIGHT_SHOULDER) set_page(g_page + 1);
@@ -1627,6 +1770,8 @@ void draw(const Snapshot& s, u32 w, u32 h) {
         *s.preview = {left, top, int(std::round(c.ox + (x + width) * c.scale)) - left,
                       int(std::round(c.oy + (y + height) * c.scale)) - top};
       }
+    } else if (r.kind == Kind::Action) {
+      text(r.value_note, g_gfx.value, divider + 12, y0, right - 12, y1, g);
     } else if (r.kind == Kind::Slider) {
       text(r.value_note, g_gfx.value, 336, y0, 440, y1, 0.8f);
       if (!r.side_note.empty()) text(r.side_note, g_gfx.value, arrow + 16, y0, right - 8, y1, 0.8f);
@@ -1752,12 +1897,13 @@ void render(ID3D11Device* dev, ID3D11DeviceContext* ctx, ID3D11Texture2D* backbu
   }
   if (!g_gfx.ok) return;
   Snapshot s;
-  bool page = false;
+  bool page = false, online_edit = false;
   {
     std::lock_guard<std::recursive_mutex> lk(g_mu);
     State st = g_state.load();
     if (st != State::Closed) {
       page = true;
+      online_edit = g_online_edit.valid();
       s.closing = st == State::Closing;
       s.rows = g_rows;
       s.page = g_page;
@@ -1771,6 +1917,8 @@ void render(ID3D11Device* dev, ID3D11DeviceContext* ctx, ID3D11Texture2D* backbu
   if (s.rows.empty() && !s.closing) page = false;
   DialogView dv;
   bool dialog = sysdlg::view(&dv);  // a system dialog: over the game (and over PC SETTINGS)
+  if (dialog && online_edit && (dv.kind == DialogView::Question || dv.kind == DialogView::Message))
+    dv.heading = "ONLINE PLAY";
   if (!dialog) s.preview = preview;
   if (!page && !dialog) return;
   ID3D11DeviceContext1* ctx1 = nullptr;

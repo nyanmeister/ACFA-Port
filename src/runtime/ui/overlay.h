@@ -3,8 +3,8 @@
 // (black page, framed rows, serif captions). The game's SYSTEM menu opens it: its HDD INSTALL entry
 // (a console storage option; the port reads the game files from disk) is PC SETTINGS here
 // (game/pc_settings_entry.cpp). Mouse, keyboard and controller navigate it; while it is open the
-// game sees its controller at rest. Changes apply at once and are saved to the shared settings file
-// (runtime/settings.h).
+// game sees its controller at rest. Changes are saved to the shared settings file (runtime/settings.h).
+// Online settings take effect the next time the game starts.
 #pragma once
 #include <string>
 #include <vector>
