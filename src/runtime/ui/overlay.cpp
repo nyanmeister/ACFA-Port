@@ -548,11 +548,12 @@ struct Box {
 };
 
 constexpr int kSetupRows = pads::Setup::count / 2;
-constexpr int kSave = pads::Setup::count, kAskAll = kSave + 1, kCancel = kAskAll + 1;
+constexpr int kView = pads::Setup::count, kSave = kView + 1, kAskAll = kSave + 1, kCancel = kAskAll + 1;
 Box setup_box(int i) {
-  if (i == kSave) return {kRowL, kButtonsY, 226, kButtonsY + kRowH};
-  if (i == kAskAll) return {238, kButtonsY, 538, kButtonsY + kRowH};
-  if (i == kCancel) return {550, kButtonsY, 700, kButtonsY + kRowH};
+  if (i == kView) return {kRowL, kButtonsY, 472, kButtonsY + kRowH};
+  if (i == kSave) return {484, kButtonsY, 634, kButtonsY + kRowH};
+  if (i == kAskAll) return {646, kButtonsY, 1042, kButtonsY + kRowH};
+  if (i == kCancel) return {1054, kButtonsY, kRowR, kButtonsY + kRowH};
   float x = kRowL + (i / kSetupRows) * 574, y = kListTop + (i % kSetupRows) * 25;
   return {x, y, x + 554, y + 25};
 }
@@ -653,8 +654,11 @@ void finish_setup(bool save) {
       return;
     }
     const auto& d = g_devices[g_selected];
-    auto mapping = g_pad_view.setup->mapping(d.guid, d.name);
-    if (!pads::apply_mapping(d.id, mapping)) {
+#ifndef _WIN32
+    if (!pads::apply_mapping(d.id, *g_pad_view.setup, d.name)) {
+#else
+    if (!pads::apply_mapping(d.id, g_pad_view.setup->mapping(d.guid, d.name))) {
+#endif
       toast("COULD NOT SAVE CONTROLLER SETUP");
       return;
     }
@@ -684,7 +688,7 @@ void controller_action(Id id) {
 #ifndef _WIN32
   else if (pads::raw_state(g_pad_view.raw)) {
     g_toast.clear();
-    g_pad_view.setup.emplace(g_pad_view.raw, d.guid, pads::current_mapping(d.id));
+    g_pad_view.setup.emplace(g_pad_view.raw, d.guid, pads::current_mapping(d.id), pads::current_menu(d.id));
     g_pad_view.selection = 0;
   }
 #endif
@@ -700,23 +704,29 @@ void setup_key(u32 vk) {
   } else if (!setup.done()) {
     if (vk == VK_BACK) setup.back(v.raw);
     if (vk == VK_SPACE) setup.skip(v.raw);
+  } else if (vk == 'M' || (vk == VK_RETURN && i == kView)) {
+    g_toast.clear();
+    setup.toggle_view();
   } else if (vk == VK_RETURN) {
     g_toast.clear();
     if (i == kAskAll) {
-      setup.ask_all(v.raw);
-      i = 0;
+      if (setup.in_menus()) setup.clear_menu();
+      else {
+        setup.ask_all(v.raw);
+        i = 0;
+      }
     } else if (i >= kSave) finish_setup(i == kSave);
     else setup.edit(i, v.raw);
-  } else if (i < kSave && (vk == VK_DELETE || vk == VK_BACK)) {
+  } else if (i < kView && (vk == VK_DELETE || vk == VK_BACK)) {
     setup.clear(i);
-    toast(std::string(setup.label(i)) + " CLEARED");
+    toast(std::string(setup.label(i)) + (setup.in_menus() ? " SAME AS IN A MISSION" : " CLEARED"));
   } else if (vk == VK_LEFT || vk == VK_RIGHT) {
-    if (i >= kSave) i = std::clamp(i + (vk == VK_LEFT ? -1 : 1), kSave, kCancel);
+    if (i >= kView) i = std::clamp(i + (vk == VK_LEFT ? -1 : 1), kView, kCancel);
     else i = i % kSetupRows + (vk == VK_LEFT ? 0 : kSetupRows);
   } else if (vk == VK_UP || vk == VK_DOWN) {
     int row = vk == VK_UP ? kSetupRows - 1 : 0;
-    if (i >= kSave) i = row + (i == kCancel ? kSetupRows : 0);
-    else if (i % kSetupRows == (vk == VK_UP ? 0 : kSetupRows - 1)) i = i < kSetupRows ? kSave : kCancel;
+    if (i >= kView) i = row + (i >= kAskAll ? kSetupRows : 0);
+    else if (i % kSetupRows == (vk == VK_UP ? 0 : kSetupRows - 1)) i = i < kSetupRows ? kView : kCancel;
     else i += vk == VK_UP ? -1 : 1;
   }
 }
@@ -1140,7 +1150,7 @@ Hit hit_test(int px, int py) {
   if (g_pad_view.setup) {
     if (g_pad_view.setup->done())
       for (int i = 0; i <= kCancel; ++i)
-        if (setup_box(i).has(x, y)) return {i < kSave ? Hit::Row : Hit::Button, i};
+        if (setup_box(i).has(x, y)) return {i < kView ? Hit::Row : Hit::Button, i};
     return h;
   }
   for (int t = 0; t < kPageCount; ++t)
@@ -1981,6 +1991,12 @@ void shorten_list(std::string& list, size_t limit) {
 const char* short_control(bindings::PadInput input) {
   using namespace bindings;
   switch (input) {
+    case kPadA: return "X";
+    case kPadB: return "○";
+    case kPadX: return "□";
+    case kPadY: return "△";
+    case kPadStart: return "ST";
+    case kPadBack: return "SE";
     case kPadLB: return "L1";
     case kPadRB: return "R1";
     case kPadLT: return "L2";
@@ -2019,7 +2035,8 @@ void draw_inputs(const ControllerView& v, bool zones) {
         shorten_list(d.menu, 25);
       }
       if (!d.pad.empty()) line += " is " + d.pad;
-      line += ": " + d.mission + " (menus: " + d.menu + ")";
+      if (v.setup) line += ": " + (v.setup->in_menus() ? d.menu : d.mission);
+      else line += ": " + d.mission + " (menus: " + d.menu + ")";
       if (!v.setup && d.using_default) text(kDefaultNote, g_gfx.date, 640, y, kRowR - 15, y + 28, 0.7f);
     }
     text(line, g_gfx.help, 94, y + 181, kRowR - 15, y + 210, 0.95f);
@@ -2044,7 +2061,7 @@ void draw_inputs(const ControllerView& v, bool zones) {
     std::string caption = label;
     if (axis) {
       if (lo != none && hi != none && lo != hi) {
-        if (*short_control(lo) && *name && label.size() == 1)
+        if (*short_control(lo) && *name)
           caption += std::string(" ") + short_control(lo) + "/" + name;
       } else if (*name) {
         caption += lo == none ? " +" : hi == none ? " -" : " ";
@@ -2102,31 +2119,36 @@ void draw_inputs(const ControllerView& v, bool zones) {
 }
 
 void draw_setup(const pads::Setup& setup, int selection) {
+  bool menus = setup.in_menus();
   if (setup.done()) {
+    auto shown = setup.shown();
     for (int i = 0; i < setup.count; ++i) {
       auto d = bindings::describe_pad(setup.input(i));
-      shorten_list(d.mission, 24);
+      auto& action = menus ? d.menu : d.mission;
+      shorten_list(action, 24);
       Box b = setup_box(i);
       float x = b.x0, y = b.y0;
       if (i == selection) selected_fill(x, y, b.x1, b.y1);
       if (i % kSetupRows == 0) {
         text("CONTROL", g_gfx.tab, x, 104, x + 164, 128, 0.65f);
         text("INPUT", g_gfx.tab, x + 170, 104, x + 354, 128, 0.65f);
-        text("IN A MISSION", g_gfx.tab, x + 360, 104, x + 554, 128, 0.65f);
+        text(menus ? "IN MENUS" : "IN A MISSION", g_gfx.tab, x + 360, 104, x + 554, 128, 0.65f);
       }
-      if (i == 0 && d.using_default) text(kDefaultNote, g_gfx.date, 712, kButtonsY, kRowR, kButtonsY + kRowH, 0.7f);
-      text(setup.label(i), g_gfx.tab, x, y, x + 164, y + 25, 0.8f);
-      text(setup.describe(i), g_gfx.value, x + 170, y, x + 354, y + 25, 0.95f);
-      text(d.mission, g_gfx.tab, x + 360, y, x + 554, y + 25, 0.8f);
+      bool dim = menus && !setup.has_choice(i);
+      text(setup.label(i), g_gfx.tab, x, y, x + 164, y + 25, dim ? 0.6f : 0.8f);
+      text(upper(shown[i].describe()), g_gfx.value, x + 170, y, x + 354, y + 25, dim ? 0.6f : 0.95f);
+      text(upper(action), g_gfx.tab, x + 360, y, x + 554, y + 25, dim ? 0.6f : 0.8f);
     }
     return;
   }
   int step = setup.step();
   auto d = bindings::describe_pad(setup.input(step));
   frame(kRowL, kListTop, kRowR, 318, 0.55f, 0.28f);
-  auto title = setup.editing() ? "CHANGING ONE CONTROL" : acfa::strprintf("CONTROL  %d / %d", step + 1, setup.count);
-  text(title, g_gfx.row, 94, 134, kRowR, 164, 0.7f);
-  if (d.using_default) text(kDefaultNote, g_gfx.date, 540, 134, kRowR - 15, 164, 0.7f);
+  auto title = menus ? "CHANGING ONE CONTROL FOR MENUS"
+               : setup.editing() ? "CHANGING ONE CONTROL"
+                                 : acfa::strprintf("CONTROL  %d / %d", step + 1, setup.count);
+  text(title, g_gfx.row, 94, 134, 600, 164, 0.7f);
+  if (d.using_default) text(kDefaultNote, g_gfx.date, 610, 134, kRowR - 15, 164, 0.7f);
   std::string prompt = "Press or move what should be ";
   text(prompt + setup.label(step), g_gfx.dlg_title, 94, 164, kRowR - 15, 211, 0.95f);
   text("In a mission: " + d.mission, g_gfx.help, 94, 213, kRowR - 15, 242, 0.95f);
@@ -2233,8 +2255,10 @@ void draw(const Snapshot& s, u32 w, u32 h) {
     text(name, g_gfx.button, b.x0, b.y0, b.x1, b.y1, 0.86f);
   };
   if (setup && setup->done()) {
-    const char* names[] = {"SAVE", "ASK ALL IN ORDER", "CANCEL"};
-    for (int i = kSave; i <= kCancel; ++i) button(setup_box(i), names[i - kSave], s.controller.selection == i);
+    bool menus = setup->in_menus();
+    const char* names[] = {menus ? "SHOWING: IN MENUS" : "SHOWING: IN A MISSION", "SAVE",
+                           menus ? "SAME AS IN A MISSION" : "ASK ALL IN ORDER", "CANCEL"};
+    for (int i = kView; i <= kCancel; ++i) button(setup_box(i), names[i - kView], s.controller.selection == i);
   } else if (!setup) {
     const char* names[] = {"DEFAULT", zones ? "BACK" : "CLOSE"};
     for (int i = s.page == kControllersPage ? 1 : 0; i < 2; ++i)
@@ -2247,14 +2271,17 @@ void draw(const Snapshot& s, u32 w, u32 h) {
   line(0, 676.5f, kW, 676.5f, 0.62f);
   std::string help = !s.toast.empty() ? s.toast
                      : setup && setup->editing() ? "ESC  CANCEL CHANGE"
-                     : setup && setup->done() && s.controller.selection >= kSave ? "ARROWS  CHOOSE      ENTER  ACCEPT      ESC  CANCEL"
-                     : setup && setup->done() ? "ARROWS  CHOOSE      ENTER  CHANGE      DELETE / BACKSPACE  CLEAR      ESC  CANCEL"
+                     : setup && setup->done() && s.controller.selection >= kView ? "ARROWS  CHOOSE    ENTER  ACCEPT    M  SWITCH VIEW    ESC  CANCEL"
+                     : setup && setup->done() && setup->in_menus() ? "ENTER  CHANGE    DELETE / BACKSPACE  SAME AS IN A MISSION    M  SWITCH VIEW    ESC  CANCEL"
+                     : setup && setup->done() ? "ENTER  CHANGE    DELETE / BACKSPACE  CLEAR    M  SWITCH VIEW    ESC  CANCEL"
                      : setup ? "SPACE  SKIP      BACKSPACE  BACK      ESC  CANCEL"
                      : comparing && !s.preview ? "The preview appears once the game has drawn a picture"
                      : s.capturing    ? "ESC  CANCEL      DELETE  CLEAR"
                      : s.focus >= 0 && s.focus < n ? s.rows[size_t(s.focus)].help
                                                     : "";
-  text(help, g_gfx.help, 96, 640, kW - 40, 675, 0.9f);
+  bool note = setup && setup->done() && s.toast.empty() && bindings::describe_pad(setup->input(0)).using_default;
+  if (note) text(kDefaultNote, g_gfx.date, 736, 640, kW - 40, 675, 0.7f);
+  text(help, g_gfx.help, 96, 640, note ? 720 : kW - 40, 675, 0.9f);
 }
 
 void draw_dialog(const DialogView& v, u32 w, u32 h) {

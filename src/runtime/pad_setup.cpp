@@ -41,6 +41,7 @@ bool pressed(const RawState& raw) {
 Setup::Setup(const RawState& raw) : rest_(raw.axes), releasing_(pressed(raw)) {}
 
 bool Setup::Input::parse(std::string_view value) {
+  *this = {};
   auto number = [](std::string_view s, int& n) {
     if (s.empty() || s.front() == '-') return false;
     auto end = s.data() + s.size();
@@ -71,41 +72,103 @@ bool Setup::Input::parse(std::string_view value) {
   return value.starts_with('a') && number(value.substr(1), index);
 }
 
-Setup::Setup(const RawState& raw, std::string_view guid, std::string_view mapping) : Setup(raw) {
-  auto take = [&] {
-    auto pos = mapping.find(',');
-    auto field = mapping.substr(0, pos);
-    mapping.remove_prefix(pos == mapping.npos ? mapping.size() : pos + 1);
-    return field;
-  };
-  auto id = take(), name = take();
+namespace {
+
+std::string_view take(std::string_view& mapping) {
+  auto pos = mapping.find(',');
+  auto field = mapping.substr(0, pos);
+  mapping.remove_prefix(pos == mapping.npos ? mapping.size() : pos + 1);
+  return field;
+}
+
+// SDL layouts can carry extra and empty fields. Menu choices must all name usable inputs.
+bool read_fields(std::string_view mapping, Setup::Layout& answers, std::string* extras) {
+  bool found = false;
+  while (!mapping.empty()) {
+    auto field = take(mapping);
+    if (field.empty() && extras) continue;
+    auto colon = field.find(':');
+    if (colon == field.npos || !colon) return false;
+    auto key = field.substr(0, colon);
+    int i = 0;
+    while (i < Setup::count && key != controls[i].field) ++i;
+    if (i == Setup::count) {
+      if (!extras) return false;
+      *extras += field;
+      *extras += ',';
+    } else if (answers[i].kind != Setup::Kind::None || !answers[i].parse(field.substr(colon + 1)) ||
+               (!extras && !answers[i].assigned())) return false;
+    found = true;
+  }
+  return found;
+}
+
+}  // namespace
+
+Setup::Setup(const RawState& raw, std::string_view guid, std::string_view mapping, std::string_view menu) : Setup(raw) {
+  if (!read_fields(menu, menu_, nullptr)) menu_ = {};
+  auto id = take(mapping), name = take(mapping);
   if (guid.size() != 32 || guid.find_first_not_of("0123456789abcdefABCDEF") != guid.npos ||
       !std::equal(guid.begin(), guid.end(), id.begin(), id.end(),
                   [](unsigned char a, unsigned char b) { return std::tolower(a) == std::tolower(b); }) ||
       name.empty()) return;
-  std::array<Input, count> answers{};
+  Layout answers{};
   std::string extras;
-  bool found = false;
-  while (!mapping.empty()) {
-    auto field = take();
-    if (field.empty()) continue;
-    auto colon = field.find(':');
-    if (colon == field.npos || !colon) return;
-    auto key = field.substr(0, colon);
-    int i = 0;
-    while (i < count && key != controls[i].field) ++i;
-    if (i == count) {
-      extras += field;
-      extras += ',';
-    } else if (answers[i].kind != Kind::None || !answers[i].parse(field.substr(colon + 1))) return;
-    found = true;
-  }
-  if (found) {
+  if (read_fields(mapping, answers, &extras)) {
     answers_ = answers;
     extras_ = std::move(extras);
     step_ = count;
-    releasing_ = false;
+    releasing_ = mission_changed_ = false;
   }
+}
+
+Setup::Layout Setup::menu_layout() const {
+  Layout result = answers_;
+  for (int i = 0; i < count; ++i) {
+    if (!has_choice(i)) continue;
+    result[i] = menu_[i];
+    for (int j = 0; j < count; ++j)
+      if (!has_choice(j) && menu_[i].overlaps(answers_[j])) result[j] = {};
+  }
+  return result;
+}
+
+void Setup::toggle_view() {
+  if (done()) menus_ = !menus_;
+}
+
+void Setup::clear_menu() {
+  if (done()) menu_ = {};
+}
+
+uint32_t ContextGuard::blocked(bool menus, uint32_t mission_down, uint32_t menu_down) {
+  uint32_t down = menus ? menu_down : mission_down;
+  blocked_ &= down;
+  if (started_ && menus != menus_) blocked_ |= down & ~(menus ? mission_down : menu_down);
+  menus_ = menus;
+  started_ = true;
+  return blocked_;
+}
+
+int16_t Setup::Input::value(int step, int raw) const {
+  Role role = controls[step].role;
+  if (!assigned()) return 0;
+  if (kind == Kind::Button || kind == Kind::Hat) {
+    bool down = kind == Kind::Button ? raw != 0 : (raw & direction) != 0;
+    return down ? (role == Button ? 1 : 32767) : 0;
+  }
+  int start = kind == Kind::Full ? -32768 : 0;
+  int end = kind == Kind::Half && direction < 0 ? -32768 : 32767;
+  if (raw < std::min(start, end) || raw > std::max(start, end)) return 0;
+  if (reversed) std::swap(start, end);
+  if (role == Button) {
+    int threshold = start + (end - start) / 2;
+    return start < end ? raw >= threshold : raw <= threshold;
+  }
+  if (role == Stick && kind == Kind::Full) return int16_t(reversed ? -1 - raw : raw);
+  float travel = float(raw - start) / (end - start);
+  // SDL truncates the distance along the output range before adding its low endpoint.
+  return int16_t(role == Trigger ? int(travel * 32767) : int(travel * 65535) - 32768);
 }
 
 bool Setup::has_answers() const {
@@ -127,11 +190,14 @@ void Setup::ask(int step, const RawState& raw) {
   pending_ = {};
   duplicate_ = -1;
   moved_from_.clear();
-  if (!done() && !editing_) answers_[step_] = {};
+  if (!done() && !editing_) {
+    answers_[step_] = {};
+    mission_changed_ = true;
+  }
 }
 
 void Setup::ask_all(const RawState& raw) {
-  if (!done()) return;
+  if (!done() || menus_) return;
   answers_ = {};
   ask(0, raw);
 }
@@ -151,7 +217,11 @@ void Setup::cancel_edit() {
 
 void Setup::clear(int step) {
   if (!done() || step < 0 || step >= count) return;
-  answers_[step] = {};
+  if (menus_) menu_[step] = {};
+  else {
+    answers_[step] = {};
+    mission_changed_ = true;
+  }
   moved_from_.clear();
 }
 
@@ -160,7 +230,7 @@ void Setup::skip(const RawState& raw) {
 }
 
 void Setup::back(const RawState& raw) {
-  if (!editing_ && step_ && !releasing_ && pending_.kind == Kind::None && !pressed(raw)) ask(step_ - 1, raw);
+  if (!menus_ && !editing_ && step_ && !releasing_ && pending_.kind == Kind::None && !pressed(raw)) ask(step_ - 1, raw);
 }
 
 bool Setup::Input::overlaps(Input other) const {
@@ -226,14 +296,17 @@ void Setup::sample(const RawState& raw, Clock::time_point now) {
   if (releasing_ && at_rest) {
     // Commit only at rest so cancelling a held input leaves the list untouched.
     if (pending_.kind != Kind::None) {
+      auto& choices = menus_ ? menu_ : answers_;
       if (editing_) {
+        auto previous = shown();
         for (int i = 0; i < count; ++i) {
-          if (i == step_ || !answers_[i].overlaps(pending_)) continue;
+          if (i == step_ || !previous[i].overlaps(pending_)) continue;
           moved_from_.push_back(i);
-          answers_[i] = {};
+          choices[i] = {};
         }
       }
-      answers_[step_] = pending_;
+      choices[step_] = pending_;
+      if (!menus_) mission_changed_ = true;
       pending_ = {};
       step_ = editing_ ? count : step_ + 1;
       editing_ = false;
@@ -254,10 +327,11 @@ std::string Setup::hint() const {
 }
 
 void Setup::uses(const RawState& raw, std::vector<RawUse>& out) const {
+  auto layout = shown();
   out.assign(raw.signals(), {});
   for (size_t i = 0; i < raw.axes.size(); ++i) out[i].rest = rest(i);
   for (int i = 0; i < count; ++i) {
-    auto a = !editing_ && i == step_ && releasing_ ? pending_ : answers_[i];
+    auto a = !editing_ && i == step_ && releasing_ ? pending_ : layout[i];
     if (!a.assigned()) continue;
     bool warn = !done() && i != step_;
     if (a.kind == Kind::Button) {
@@ -288,34 +362,27 @@ void Setup::uses(const RawState& raw, std::vector<RawUse>& out) const {
   }
 }
 
-std::string Setup::describe(int step) const {
-  Input a = answers_[step];
-  std::string n = std::to_string(a.index);
-  switch (a.kind) {
+std::string Setup::Input::describe() const {
+  std::string n = std::to_string(index);
+  switch (kind) {
     case Kind::Button: return "Button " + n;
     case Kind::Hat: {
       const char* dirs[] = {" up", " right", " down", " left"};
       for (int d = 0; d < 4; ++d)
-        if (a.direction & (1 << d)) n += dirs[d];
+        if (direction & (1 << d)) n += dirs[d];
       return "Hat " + n;
     }
-    case Kind::Half: return "Axis " + n + (a.direction > 0 ? " positive half" : " negative half") + (a.reversed ? ", reversed" : "");
-    case Kind::Full: return "Axis " + n + (a.reversed ? " full, reversed" : " full");
+    case Kind::Half: return "Axis " + n + (direction > 0 ? " positive half" : " negative half") + (reversed ? ", reversed" : "");
+    case Kind::Full: return "Axis " + n + (reversed ? " full, reversed" : " full");
     default: return "Unassigned";
   }
 }
 
-std::string Setup::mapping(const std::string& guid, std::string name) const {
-  if (!done()) return {};
-  // Commas delimit SDL fields and a space followed by # starts an INI comment.
-  for (size_t i = 0; i < name.size(); ++i) {
-    char& c = name[i];
-    if (c == ',' || c == '\r' || c == '\n' || (c == '#' && i && name[i - 1] == ' ')) c = ' ';
-  }
-  std::string out = guid + "," + name + ",";
-  size_t header = out.size();
-  for (int i = 0; i < step_; ++i) {
-    Input a = answers_[i];
+static std::string fields(const Setup::Layout& layout) {
+  using Kind = Setup::Kind;
+  std::string out;
+  for (int i = 0; i < Setup::count; ++i) {
+    auto a = layout[i];
     if (a.kind == Kind::None) continue;
     out += controls[i].field;
     out += ':';
@@ -330,6 +397,21 @@ std::string Setup::mapping(const std::string& guid, std::string name) const {
     if (a.reversed) out += '~';
     out += ',';
   }
+  return out;
+}
+
+std::string Setup::menu_fields() const { return fields(menu_); }
+
+std::string Setup::mapping(const std::string& guid, std::string name) const {
+  if (!done()) return {};
+  // Commas delimit SDL fields and a space followed by # starts an INI comment.
+  for (size_t i = 0; i < name.size(); ++i) {
+    char& c = name[i];
+    if (c == ',' || c == '\r' || c == '\n' || (c == '#' && i && name[i - 1] == ' ')) c = ' ';
+  }
+  std::string out = guid + "," + name + ",";
+  size_t header = out.size();
+  out += fields(answers_);
   out += extras_;
   if (out.size() == header) return {};
   return out;

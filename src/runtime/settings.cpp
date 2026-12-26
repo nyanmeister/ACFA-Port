@@ -22,7 +22,7 @@ std::string g_file;
 acfa::settings::Display g_display;
 acfa::settings::Game g_game;
 acfa::settings::Online g_online;
-std::map<std::string, std::string> g_pad_mappings;
+std::map<std::string, PadMapping> g_pad_mappings;
 Mode g_last_full = Mode::Borderless;  // what F11 / Alt+Enter switch to from a window
 
 // Re-reads the file (it may have been edited since), changes the given values and saves it.
@@ -53,8 +53,9 @@ void init(const std::string& file, std::vector<std::string>* notes) {
   // The bindings reader expects PS3 controls. Take the device mappings out of its copy.
   g_pad_mappings.clear();
   for (const auto& [key, value] : ini.entries("gamepad")) {
-    if (!key.starts_with("mapping.")) continue;
-    g_pad_mappings[key.substr(8)] = value;
+    if (key.starts_with("mapping.")) g_pad_mappings[key.substr(8)].mapping = value;
+    else if (key.starts_with("menu.")) g_pad_mappings[key.substr(5)].menu = value;
+    else continue;
     ini.remove("gamepad", key);
   }
   bindings::load(ini);
@@ -109,16 +110,18 @@ void set_game(const acfa::settings::Game& g) {
   if (g.skip_intro != was.skip_intro) LOG_I("settings", "skip intro %s (from the next start on)", g.skip_intro ? "on" : "off");
 }
 
-std::map<std::string, std::string> take_pad_mappings() {
+std::map<std::string, PadMapping> take_pad_mappings() {
   std::lock_guard lk(g_mu);
   return std::move(g_pad_mappings);
 }
 
-bool save_pad_mapping(const std::string& guid, const std::string& mapping) {
+bool save_pad_mapping(const std::string& guid, const PadMapping& pad) {
   std::lock_guard lk(g_mu);
   return update_file([&](acfa::Ini& ini) {
-    if (mapping.empty()) ini.remove("gamepad", "mapping." + guid);
-    else ini.set("gamepad", "mapping." + guid, mapping);
+    if (pad.mapping.empty()) ini.remove("gamepad", "mapping." + guid);
+    else ini.set("gamepad", "mapping." + guid, pad.mapping);
+    if (pad.menu.empty()) ini.remove("gamepad", "menu." + guid);
+    else ini.set("gamepad", "menu." + guid, pad.menu);
   });
 }
 

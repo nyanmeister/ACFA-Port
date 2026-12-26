@@ -46,10 +46,13 @@ bool begin_setup(u32 id);
 bool raw_state(RawState& out);
 #ifndef _WIN32
 std::string current_mapping(u32 id);
+std::string current_menu(u32 id);
+bool apply_mapping(u32 id, const Setup& setup, const std::string& name);
 LiveInput live_input(const RawState& raw, const Setup* setup, std::vector<RawUse>& uses);
+#else
+bool apply_mapping(u32 id, const std::string& mapping);
 #endif
 void end_setup();
-bool apply_mapping(u32 id, const std::string& mapping);
 bool forget_mapping(u32 id);
 
 // Controller slot `slot` (0-3): the XInput controllers first (in their XInput order), then the

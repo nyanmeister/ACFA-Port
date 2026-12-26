@@ -151,7 +151,111 @@ void generated_layouts() {
     auto controls = "a:b" + index() + ",lefttrigger:" + axis + ",dpup:" + hat + ",";
     Setup s({}, guid, prefix + extra + controls);
     expect(s, controls + extra);
+    check(Setup({}, guid, layout, controls).menu_fields() == controls, "generated menu choices");
   }
+}
+
+void menus() {
+  const auto mission = prefix + "a:b0,b:b1,x:b2,dpup:h0.1,";
+  auto derive = [&](const char* choices) { return Setup({}, guid, mission, choices).menu_layout(); };
+  auto m = derive("");
+  check(m[0].describe() == "Button 0" && m[1].describe() == "Button 1" && m[2].describe() == "Button 2" &&
+        m[12].describe() == "Hat 0 up", "no choices inherits the mission");
+  m = derive("a:b1,");
+  check(m[0].describe() == "Button 1" && !m[1].assigned() && m[2].describe() == "Button 2" &&
+        m[12].describe() == "Hat 0 up", "CROSS displaces only CIRCLE");
+  m = derive("a:b5,");
+  check(m[0].describe() == "Button 5" && m[1].describe() == "Button 1" && m[2].describe() == "Button 2",
+        "free input leaves the other controls alone");
+  m = derive("a:b1,b:b0,");
+  check(m[0].describe() == "Button 1" && m[1].describe() == "Button 0", "menu swap");
+  m = Setup({}, guid, prefix + "leftx:a0~,x:-a1,y:+a1,", "a:+a0,b:-a1~,").menu_layout();
+  check(!m[8].assigned() && !m[2].assigned() && m[3].assigned(), "half axis displaces whole and same half only");
+  check(!derive("x:h0.9,")[12].assigned(), "overlapping hat mask displaces inherited direction");
+  const std::string choices = "a:b1,dpup:h0.4,";
+  Setup s({}, guid, mission, choices);
+  check(s.menu_fields() == choices && s.mapping(guid, "Flight stick") == mission, "save only the menu choices separately");
+  for (auto bad : {"guide:b0,", "x:,", "x:h0.16,", "x:a1~~,", "b:b2x,", "a:b2,", ",", "b"})
+    check(Setup({}, guid, mission, choices + bad).menu_fields().empty(), "bad menu field discards all choices");
+}
+
+void edit_menus() {
+  RawState raw{{}, {0, 0, 0}, {}};
+  Setup s(raw, guid, layout);
+  s.toggle_view();
+  std::vector<RawUse> uses;
+  auto press = [&](int step, int button) {
+    s.edit(step, raw);
+    raw.buttons[button] = 1;
+    s.sample(raw, {});
+    s.uses(raw, uses);
+    raw.buttons[button] = 0;
+    s.sample(raw, {});
+  };
+  press(0, 1);
+  check(uses[1].target[1] == kPadB && uses[1].conflict && s.moved_from() == std::vector<int>{1},
+        "warn and name the inherited control");
+  s.uses(raw, uses);
+  check(uses[1].target[1] == kPadA && uses[0].target[1] == kPadInputCount && !uses[1].conflict, "menu tiles after move");
+  press(2, 1);
+  check(uses[1].target[1] == kPadA && uses[1].conflict && s.moved_from() == std::vector<int>{0} &&
+        s.menu_fields() == "x:b1," && s.describe(0) == "Button 0", "moving a menu choice restores inheritance");
+  s.clear(2);
+  check(s.menu_fields().empty() && s.describe(1) == "Button 1", "clear a choice restores the displaced input");
+  press(0, 1);
+  press(1, 0);
+  s.edit(2, raw);
+  raw.buttons[1] = 1;
+  s.sample(raw, {});
+  s.cancel_edit();
+  raw.buttons[1] = 0;
+  s.sample(raw, {});
+  check(s.in_menus() && s.menu_fields() == "a:b1,b:b0,", "cancel a held menu choice before it moves");
+  s.toggle_view();
+  check(!s.mission_changed() && s.mapping(guid, "N") == layout && s.describe(0) == "Button 0", "menu edits leave mission alone");
+  press(3, 2);
+  s.toggle_view();
+  check(s.mission_changed() && s.describe(3) == "Button 2" && s.menu_fields() == "a:b1,b:b0,", "inherit a changed mission input");
+  s.clear_menu();
+  check(s.menu_fields().empty() && s.describe(0) == "Button 0" && s.describe(1) == "Button 1", "clear every menu choice");
+  press(0, 0);
+  s.toggle_view();
+  s.ask_all(raw);
+  for (int i = 0; i < Setup::count; ++i) s.skip(raw);
+  check(s.menu_fields() == "a:b0," && s.menu_layout()[0].assigned(), "an explicit choice survives replacing the mission layout");
+}
+
+void values() {
+  auto value = [](const char* field, int step, int raw) {
+    Setup::Input input;
+    return input.parse(field) ? int(input.value(step, raw)) : -99999;
+  };
+  check(value("b3", 0, 1) == 1 && value("b3", 0, 0) == 0, "button to button");
+  check(value("h0.4", 0, 6) == 1 && value("h0.4", 0, 1) == 0, "diagonal includes down");
+  check(value("b3", 6, 1) == 32767 && value("h0.4", 8, 4) == 32767, "digital input gives full axis travel");
+  check(value("a2~", 6, -32768) == 32767 && value("a2~", 6, 32767) == 0, "reversed trigger endpoints");
+  check(value("+a2", 7, 16384) == 16384 && value("+a2", 7, -1) == 0, "positive half trigger");
+  check(value("-a2", 6, -16384) == 16383 && value("-a2~", 6, 0) == 32767, "negative half trigger and reverse");
+  check(value("a2", 8, -12345) == -12345 && value("a2~", 9, -32768) == 32767 &&
+        value("a2~", 10, 12345) == -12346, "stick preserves or reflects the signed range");
+  check(value("+a2", 8, 0) == -32768 && value("+a2", 8, -1) == 0, "stick starts at the edge of a half axis");
+  check(value("-a2", 8, -16384) == -1, "halfway along 65535 stick units rounds down from the low endpoint");
+  check(value("+a2", 1, 16382) == 0 && value("+a2", 1, 16383) == 1 &&
+        value("-a2", 1, -16383) == 0 && value("-a2", 1, -16384) == 1, "half axis button thresholds");
+  check(value("a2", 1, -2) == 0 && value("a2", 1, -1) == 1 && value("a2~", 1, 1) == 0, "whole axis button thresholds");
+}
+
+void context() {
+  rt::pads::ContextGuard guard;
+  constexpr unsigned cross = 1, start = 2, trigger = 1 << 16;
+  check(!rt::pads::ContextGuard{}.blocked(true, 0, cross), "starting in menus is not a context change");
+  check(!guard.blocked(false, trigger | start, 0), "first sample is live");
+  check(guard.blocked(true, trigger | start, cross | start) == cross, "block new CROSS but keep START");
+  check(guard.blocked(true, 0, cross) == cross, "held CROSS stays blocked");
+  check(!guard.blocked(true, 0, 0) && !guard.blocked(true, trigger, cross), "release then press CROSS");
+  check(guard.needs_menu(false) && guard.blocked(false, trigger, cross) == trigger, "return to mission blocks trigger");
+  check(!guard.needs_menu(false) && guard.blocked(false, trigger, 0) == trigger, "held trigger stays blocked");
+  check(!guard.blocked(false, 0, 0) && !guard.blocked(false, trigger, 0), "trigger works after release");
 }
 
 void buttons() {
@@ -329,6 +433,10 @@ int main() {
   editing();
   edit_axes();
   generated_layouts();
+  menus();
+  edit_menus();
+  values();
+  context();
   std::printf("pad setup: %d checks, %d failed\n", checks, failed);
   return failed != 0;
 }

@@ -48,8 +48,11 @@ bool set_online(const acfa::settings::Online& o);  // false if the change could 
 // [gamepad] background: controllers drive the game while another window has the focus.
 void set_pad_background(bool on);
 bool set_deadzone(size_t axis, int percent);  // index in kDeadzoneKeys
-// Mappings at startup, keyed by joystick GUID. An empty replacement removes a setup.
-std::map<std::string, std::string> take_pad_mappings();
-bool save_pad_mapping(const std::string& guid, const std::string& mapping);
+// Each part can be absent independently. Save both in one update.
+struct PadMapping {
+  std::string mapping, menu;
+};
+std::map<std::string, PadMapping> take_pad_mappings();
+bool save_pad_mapping(const std::string& guid, const PadMapping& pad);
 
 }  // namespace rt::settings

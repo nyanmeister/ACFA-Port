@@ -395,6 +395,11 @@ Ini load_or_create(const std::filesystem::path& file, std::vector<std::string>* 
     ini.add_line("gamepad", mapping_note);
     changed = true;
   }
+  constexpr auto menu_note = "# menu.<guid> = a:b1,dpup:h0.4, sets only menu choices. Other controls keep unused mission inputs.";
+  if (ini.text().find(menu_note) == std::string::npos) {
+    ini.add_line("gamepad", menu_note);
+    changed = true;
+  }
   if (changed) {
     try {
       ini.save(file);

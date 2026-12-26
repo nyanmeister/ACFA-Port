@@ -30,12 +30,46 @@ struct RawUse {
   bool conflict = false;
 };
 
+// Compare both meanings of the same sample at a transition. Sticks have no down bit.
+class ContextGuard {
+ public:
+  bool needs_menu(bool menus) const { return menus || menus_; }
+  uint32_t blocked(bool menus, uint32_t mission_down, uint32_t menu_down);
+
+ private:
+  bool started_ = false, menus_ = false;
+  uint32_t blocked_ = 0;
+};
+
 class Setup {
  public:
   using Clock = std::chrono::steady_clock;
   static constexpr int count = 20;
+  enum class Kind { None, Empty, Button, Hat, Half, Full };  // SDL can explicitly leave a field empty
+  struct Input {
+    Kind kind = Kind::None;
+    int index = 0;
+    int direction = 0;  // hat mask or sign of the movement
+    bool reversed = false;
+    bool assigned() const { return kind != Kind::None && kind != Kind::Empty; }
+    bool parse(std::string_view value);
+    bool overlaps(Input other) const;
+    std::string describe() const;
+    // One raw sample in SDL units, before XInput conversion.
+    int16_t value(int step, int raw) const;
+  };
+  using Layout = std::array<Input, count>;
   explicit Setup(const RawState& raw);
-  Setup(const RawState& raw, std::string_view guid, std::string_view mapping);
+  Setup(const RawState& raw, std::string_view guid, std::string_view mapping, std::string_view menu = {});
+  const Layout& mission() const { return answers_; }
+  Layout menu_layout() const;
+  Layout shown() const { return menus_ ? menu_layout() : answers_; }
+  bool has_choice(int step) const { return menu_[step].assigned(); }
+  std::string menu_fields() const;
+  bool in_menus() const { return menus_; }
+  void toggle_view();
+  void clear_menu();
+  bool mission_changed() const { return mission_changed_; }
   void sample(const RawState& raw, Clock::time_point now);
   void skip(const RawState& raw);
   void back(const RawState& raw);
@@ -55,23 +89,14 @@ class Setup {
   static bindings::PadInput input_for_field(std::string_view field);
   std::string hint() const;
   int rest(size_t axis) const { return axis < rest_.size() ? rest_[axis] : 0; }
-  std::string describe(int step) const;
+  std::string describe(int step) const { return shown()[step].describe(); }
   void uses(const RawState& raw, std::vector<RawUse>& out) const;
   // Empty until review, or if there are no fields to save.
   std::string mapping(const std::string& guid, std::string name) const;
 
  private:
-  enum class Kind { None, Empty, Button, Hat, Half, Full };  // SDL can explicitly leave a field empty
-  struct Input {
-    Kind kind = Kind::None;
-    int index = 0;
-    int direction = 0;  // hat mask or sign of the movement
-    bool reversed = false;
-    bool assigned() const { return kind != Kind::None && kind != Kind::Empty; }
-    bool parse(std::string_view value);
-    bool overlaps(Input other) const;
-  };
-  std::array<Input, count> answers_{};
+  Layout answers_{}, menu_{};
+  bool menus_ = false, mission_changed_ = true;
   std::string extras_;  // SDL fields outside the questions, in source order
   std::vector<int> moved_from_;
   std::vector<int16_t> rest_;

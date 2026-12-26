@@ -18,6 +18,7 @@
 #include <vector>
 
 #include "runtime/config.h"
+#include "runtime/game/menu_mouse.h"
 #include "runtime/input.h"
 #include "runtime/log.h"
 #include "runtime/settings.h"
@@ -27,8 +28,16 @@ namespace {
 
 using Clock = std::chrono::steady_clock;
 
+struct MenuChange {
+  int step;
+  Setup::Input input;  // unassigned clears a displaced mission control
+  WORD button;
+};
+
 struct Pad {
   SDL_Gamepad* gamepad = nullptr;
+  std::vector<MenuChange> menu;
+  ContextGuard guard;
   std::string name;
   XINPUT_GAMEPAD first{};  // the state when it was found
   XINPUT_GAMEPAD last{};
@@ -46,7 +55,8 @@ std::vector<const Pad*> g_snap_pads;
 Clock::time_point g_snap_at;
 std::string g_in_use;  // the controllers in use, as last logged
 SDL_Joystick* g_raw = nullptr;
-std::map<std::string, std::string> g_mappings;
+std::map<std::string, std::string> g_mappings, g_menus;
+bool g_snap_menus = false;
 
 std::string guid_for(SDL_JoystickID id) {
   char guid[33];
@@ -84,26 +94,27 @@ SHORT axis_x(Sint16 v) { return SHORT(v); }
 SHORT axis_y(Sint16 v) { return SHORT(std::min(32767, -int(v))); }
 BYTE trigger(Sint16 v) { return BYTE(std::max(0, int(v)) >> 7); }
 
+constexpr struct {
+  SDL_GamepadButton button;
+  WORD xinput;
+} kButtons[] = {
+    {SDL_GAMEPAD_BUTTON_SOUTH, XINPUT_GAMEPAD_A},
+    {SDL_GAMEPAD_BUTTON_EAST, XINPUT_GAMEPAD_B},
+    {SDL_GAMEPAD_BUTTON_WEST, XINPUT_GAMEPAD_X},
+    {SDL_GAMEPAD_BUTTON_NORTH, XINPUT_GAMEPAD_Y},
+    {SDL_GAMEPAD_BUTTON_BACK, XINPUT_GAMEPAD_BACK},
+    {SDL_GAMEPAD_BUTTON_START, XINPUT_GAMEPAD_START},
+    {SDL_GAMEPAD_BUTTON_LEFT_STICK, XINPUT_GAMEPAD_LEFT_THUMB},
+    {SDL_GAMEPAD_BUTTON_RIGHT_STICK, XINPUT_GAMEPAD_RIGHT_THUMB},
+    {SDL_GAMEPAD_BUTTON_LEFT_SHOULDER, XINPUT_GAMEPAD_LEFT_SHOULDER},
+    {SDL_GAMEPAD_BUTTON_RIGHT_SHOULDER, XINPUT_GAMEPAD_RIGHT_SHOULDER},
+    {SDL_GAMEPAD_BUTTON_DPAD_UP, XINPUT_GAMEPAD_DPAD_UP},
+    {SDL_GAMEPAD_BUTTON_DPAD_DOWN, XINPUT_GAMEPAD_DPAD_DOWN},
+    {SDL_GAMEPAD_BUTTON_DPAD_LEFT, XINPUT_GAMEPAD_DPAD_LEFT},
+    {SDL_GAMEPAD_BUTTON_DPAD_RIGHT, XINPUT_GAMEPAD_DPAD_RIGHT},
+};
+
 XINPUT_GAMEPAD read(SDL_Gamepad* g) {
-  static const struct {
-    SDL_GamepadButton button;
-    WORD xinput;
-  } kButtons[] = {
-      {SDL_GAMEPAD_BUTTON_SOUTH, XINPUT_GAMEPAD_A},
-      {SDL_GAMEPAD_BUTTON_EAST, XINPUT_GAMEPAD_B},
-      {SDL_GAMEPAD_BUTTON_WEST, XINPUT_GAMEPAD_X},
-      {SDL_GAMEPAD_BUTTON_NORTH, XINPUT_GAMEPAD_Y},
-      {SDL_GAMEPAD_BUTTON_BACK, XINPUT_GAMEPAD_BACK},
-      {SDL_GAMEPAD_BUTTON_START, XINPUT_GAMEPAD_START},
-      {SDL_GAMEPAD_BUTTON_LEFT_STICK, XINPUT_GAMEPAD_LEFT_THUMB},
-      {SDL_GAMEPAD_BUTTON_RIGHT_STICK, XINPUT_GAMEPAD_RIGHT_THUMB},
-      {SDL_GAMEPAD_BUTTON_LEFT_SHOULDER, XINPUT_GAMEPAD_LEFT_SHOULDER},
-      {SDL_GAMEPAD_BUTTON_RIGHT_SHOULDER, XINPUT_GAMEPAD_RIGHT_SHOULDER},
-      {SDL_GAMEPAD_BUTTON_DPAD_UP, XINPUT_GAMEPAD_DPAD_UP},
-      {SDL_GAMEPAD_BUTTON_DPAD_DOWN, XINPUT_GAMEPAD_DPAD_DOWN},
-      {SDL_GAMEPAD_BUTTON_DPAD_LEFT, XINPUT_GAMEPAD_DPAD_LEFT},
-      {SDL_GAMEPAD_BUTTON_DPAD_RIGHT, XINPUT_GAMEPAD_DPAD_RIGHT},
-  };
   XINPUT_GAMEPAD p{};
   for (const auto& b : kButtons)
     if (SDL_GetGamepadButton(g, b.button)) p.wButtons |= b.xinput;
@@ -114,6 +125,87 @@ XINPUT_GAMEPAD read(SDL_Gamepad* g) {
   p.sThumbRX = axis_x(SDL_GetGamepadAxis(g, SDL_GAMEPAD_AXIS_RIGHTX));
   p.sThumbRY = axis_y(SDL_GetGamepadAxis(g, SDL_GAMEPAD_AXIS_RIGHTY));
   return p;
+}
+
+std::string mapping_for(u32 id, const std::string& guid) {
+  auto saved = g_mappings.find(guid);
+  if (saved != g_mappings.end()) return saved->second;
+  char* mapping = SDL_GetGamepadMappingForID(id);
+  if (!mapping) return {};
+  std::string result(mapping);
+  SDL_free(mapping);
+  return result;
+}
+
+// Resolve conflicts once per device. Inherited controls keep SDL's own values.
+void configure_menu(Pad& pad, u32 id, const std::string& guid) {
+  pad.menu.clear();
+  pad.guard = {};
+  auto it = g_menus.find(guid);
+  if (it == g_menus.end()) return;
+  Setup setup({}, guid, mapping_for(id, guid), it->second);
+  auto menu = setup.menu_layout();
+  auto* joystick = SDL_GetGamepadJoystick(pad.gamepad);
+  for (int i = 0; i < Setup::count; ++i) {
+    auto& a = menu[i];
+    bool displaced = setup.mission()[i].assigned() && !a.assigned();
+    if (!setup.has_choice(i) && !displaced) continue;
+    // A missing axis reports zero, which can mean half travel or a pressed button.
+    if ((a.kind == Setup::Kind::Button && a.index >= SDL_GetNumJoystickButtons(joystick)) ||
+        (a.kind == Setup::Kind::Hat && a.index >= SDL_GetNumJoystickHats(joystick)) ||
+        ((a.kind == Setup::Kind::Full || a.kind == Setup::Kind::Half) && a.index >= SDL_GetNumJoystickAxes(joystick)))
+      a = {};
+    WORD button = 0;
+    for (const auto& b : kButtons) {
+      if (Setup::input_for_field(SDL_GetGamepadStringForButton(b.button)) != Setup::input(i)) continue;
+      button = b.xinput;
+      break;
+    }
+    pad.menu.push_back({i, a, button});
+  }
+}
+
+Sint16 read_choice(SDL_Joystick* joystick, const MenuChange& change) {
+  auto& a = change.input;
+  switch (a.kind) {
+    case Setup::Kind::Button: return a.value(change.step, SDL_GetJoystickButton(joystick, a.index));
+    case Setup::Kind::Hat: return a.value(change.step, SDL_GetJoystickHat(joystick, a.index));
+    case Setup::Kind::Full:
+    case Setup::Kind::Half: return a.value(change.step, SDL_GetJoystickAxis(joystick, a.index));
+    default: return 0;
+  }
+}
+
+void apply_menu(Pad& pad, XINPUT_GAMEPAD& state, bool menus) {
+  using namespace bindings;
+  XINPUT_GAMEPAD menu = state;
+  if (pad.guard.needs_menu(menus)) {
+    auto* joystick = SDL_GetGamepadJoystick(pad.gamepad);
+    for (const auto& change : pad.menu) {
+      Sint16 value = read_choice(joystick, change);
+      switch (Setup::input(change.step)) {
+        case kPadLT: menu.bLeftTrigger = trigger(value); break;
+        case kPadRT: menu.bRightTrigger = trigger(value); break;
+        case kPadLeftX: menu.sThumbLX = axis_x(value); break;
+        case kPadLeftY: menu.sThumbLY = axis_y(value); break;
+        case kPadRightX: menu.sThumbRX = axis_x(value); break;
+        case kPadRightY: menu.sThumbRY = axis_y(value); break;
+        default:
+          if (value) menu.wButtons |= change.button;
+          else menu.wButtons &= ~change.button;
+      }
+    }
+  }
+  // Match the trigger press threshold in sys_io. Suppress the pressure as well as the press.
+  constexpr u32 left = 1 << 16, right = 1 << 17;
+  auto down = [](const XINPUT_GAMEPAD& s) {
+    return s.wButtons | (s.bLeftTrigger > 30 ? left : 0) | (s.bRightTrigger > 30 ? right : 0);
+  };
+  u32 blocked = pad.guard.blocked(menus, down(state), down(menu));
+  if (menus) state = menu;
+  state.wButtons &= ~blocked;
+  if (blocked & left) state.bLeftTrigger = 0;
+  if (blocked & right) state.bRightTrigger = 0;
 }
 
 constexpr struct {
@@ -199,11 +291,11 @@ void watch_inputs(const RawState& raw, SDL_Gamepad* pad) {
 }
 
 // Restore the built-ins and replay the setups we want to keep. SDL's database is global.
-bool reload(const std::string& except = {}) {
+bool reload() {
   if (!SDL_ReloadGamepadMappings()) return false;
   bool ok = true;
   for (const auto& [guid, mapping] : g_mappings)
-    if (guid != except && !add_mapping(guid, mapping)) ok = false;
+    if (!add_mapping(guid, mapping)) ok = false;
   return ok;
 }
 
@@ -211,8 +303,14 @@ bool reload(const std::string& except = {}) {
 void update_list() {
   static bool loaded = false;  // protected by g_mu, after SDL initialization
   if (!loaded) {
-    for (const auto& [guid, mapping] : settings::take_pad_mappings())
-      if (add_mapping(guid, mapping)) g_mappings[guid] = mapping;
+    for (const auto& [guid, pad] : settings::take_pad_mappings()) {
+      if (!pad.mapping.empty() && add_mapping(guid, pad.mapping)) g_mappings[guid] = pad.mapping;
+      if (!pad.menu.empty()) {
+        auto menu = Setup({}, guid, {}, pad.menu).menu_fields();
+        if (!menu.empty()) g_menus[guid] = menu;
+        else LOG_W("pad", "ignoring invalid [gamepad] menu.%s", guid.c_str());
+      }
+    }
     loaded = true;
   }
   int n = 0;
@@ -259,6 +357,7 @@ void update_list() {
     Pad& p = g_pads[id];
     if (g_raw && SDL_GetJoystickID(g_raw) == id) g_signals.clear();
     p.gamepad = g;
+    configure_menu(p, id, guid);
     name = SDL_GetGamepadName(g);
     p.name = name ? name : "controller";
     p.first = p.last = read(g);
@@ -271,19 +370,22 @@ void update_list() {
 // the window thread pumps its events.
 void refresh() {
   auto now = Clock::now();
-  if (g_snap_at != Clock::time_point{} && now - g_snap_at < std::chrono::milliseconds(2)) return;
+  if (g_snap_at != Clock::time_point{} && now - g_snap_at < std::chrono::milliseconds(2) &&
+      (g_menus.empty() || g_snap_menus == (game::input_context() != game::InputContext::Gameplay))) return;
   g_snap_at = now;
   g_snap.clear();
   g_snap_extra.clear();
   g_snap_pads.clear();
   if (!SDL_WasInit(SDL_INIT_GAMEPAD)) return;
   update_list();
+  g_snap_menus = !g_menus.empty() && game::input_context() != game::InputContext::Gameplay;
   const bool live = input_has_focus() || cfg().pad_background.load(std::memory_order_relaxed);
   for (auto& [id, p] : g_pads) {
     XINPUT_GAMEPAD s{};  // not listening: at rest, so nothing stays held
     u32 x = 0;
     if (live) {
       s = read(p.gamepad);
+      if (!p.menu.empty()) apply_menu(p, s, g_snap_menus);
       x = read_extra(p.gamepad);
       if (!p.active && (std::memcmp(&s, &p.first, sizeof s) != 0 || x != p.extra_first)) p.active = true;
     }
@@ -300,12 +402,32 @@ void refresh() {
   }
 }
 
-bool change_mapping(u32 id, const std::string& mapping) {
+bool change_mapping(u32 id, const Setup* setup, const std::string& name) {
   std::lock_guard lk(g_mu);
   std::string guid = guid_for(id);
   if (guid.find_first_not_of('0') == std::string::npos) return false;
-  bool forget = mapping.empty();
-  if (forget && !g_mappings.contains(guid)) return false;
+  settings::PadMapping old, next;
+  if (g_mappings.contains(guid)) old.mapping = g_mappings.at(guid);
+  if (g_menus.contains(guid)) old.menu = g_menus.at(guid);
+  if (setup) {
+    if (!setup->done() || !setup->has_answers()) return false;
+    next.mapping = setup->mission_changed() ? setup->mapping(guid, name) : old.mapping;
+    next.menu = setup->menu_fields();
+  } else if (old.mapping.empty() && old.menu.empty()) return false;
+  auto remember = [&](const settings::PadMapping& pad) {
+    if (pad.mapping.empty()) g_mappings.erase(guid);
+    else g_mappings[guid] = pad.mapping;
+    if (pad.menu.empty()) g_menus.erase(guid);
+    else g_menus[guid] = pad.menu;
+  };
+  if (old.mapping == next.mapping) {
+    if (!settings::save_pad_mapping(guid, next)) return false;
+    remember(next);
+    for (auto& [other, pad] : g_pads)
+      if (guid_for(other) == guid) configure_menu(pad, other, guid);
+    g_snap_at = {};
+    return true;
+  }
   // Snapshots point into g_pads. Rebuild them under the same lock before any reader runs.
   auto reopen = [&] {
     g_signals.clear();
@@ -318,19 +440,15 @@ bool change_mapping(u32 id, const std::string& mapping) {
     g_snap_at = {};
     refresh();
   };
-  bool ok = forget ? reload(guid) : add_mapping(guid, mapping);
-  if (ok) {
+  remember(next);
+  if (next.mapping.empty() ? reload() : add_mapping(guid, next.mapping)) {
     reopen();
-    ok = (forget || g_pads.contains(id)) && settings::save_pad_mapping(guid, mapping);
+    if ((!setup || g_pads.contains(id)) && settings::save_pad_mapping(guid, next)) return true;
   }
-  if (!ok) {
-    if (!reload()) LOG_W("pad", "could not restore mappings: %s", SDL_GetError());
-    reopen();
-    return false;
-  }
-  if (forget) g_mappings.erase(guid);
-  else g_mappings[guid] = mapping;
-  return true;
+  remember(old);
+  if (!reload()) LOG_W("pad", "could not restore mappings: %s", SDL_GetError());
+  reopen();
+  return false;
 }
 
 }  // namespace
@@ -346,7 +464,7 @@ std::vector<Controller> controllers() {
     auto guid = guid_for(id);
     const char* name = SDL_GetJoystickNameForID(id);
     result.push_back({id, name ? name : "Controller", guid, g_pads.contains(id),
-                      g_ignored.contains(id) || ignored(name), g_mappings.contains(guid)});
+                      g_ignored.contains(id) || ignored(name), g_mappings.contains(guid) || g_menus.contains(guid)});
   }
   SDL_free(ids);
   return result;
@@ -354,13 +472,13 @@ std::vector<Controller> controllers() {
 
 std::string current_mapping(u32 id) {
   std::lock_guard lk(g_mu);
-  auto saved = g_mappings.find(guid_for(id));
-  if (saved != g_mappings.end()) return saved->second;
-  char* mapping = SDL_GetGamepadMappingForID(id);
-  if (!mapping) return {};
-  std::string result(mapping);
-  SDL_free(mapping);
-  return result;
+  return mapping_for(id, guid_for(id));
+}
+
+std::string current_menu(u32 id) {
+  std::lock_guard lk(g_mu);
+  auto it = g_menus.find(guid_for(id));
+  return it == g_menus.end() ? std::string{} : it->second;
 }
 
 bool begin_setup(u32 id) {
@@ -430,11 +548,11 @@ bool raw_state(RawState& out) {
   return SDL_JoystickConnected(g_raw);
 }
 
-bool apply_mapping(u32 id, const std::string& mapping) {
-  return !mapping.empty() && change_mapping(id, mapping);
+bool apply_mapping(u32 id, const Setup& setup, const std::string& name) {
+  return change_mapping(id, &setup, name);
 }
 
-bool forget_mapping(u32 id) { return change_mapping(id, {}); }
+bool forget_mapping(u32 id) { return change_mapping(id, nullptr, {}); }
 
 bool get(int slot, XINPUT_STATE* out) {
   std::lock_guard lk(g_mu);
