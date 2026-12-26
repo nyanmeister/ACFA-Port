@@ -25,8 +25,6 @@ class P2pSockets {
   struct Socket {
     bool open = false;
     u16 vport = 0;  // zero until bound
-    bool ready = false;
-    Packet next;  // poll must leave the first datagram available to recvfrom
   };
   Socket* lookup(s32 fd);  // mu_ held
 

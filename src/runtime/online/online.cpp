@@ -201,6 +201,7 @@ struct Endpoint::Impl {
   std::condition_variable cv;
   std::thread thread;
   std::atomic<bool> run{false};
+  u64 generation = 0;  // identifies waits that belong to a stopped session
   int fd = -1;
   Settings set;
   u32 instance = 0;
@@ -249,7 +250,7 @@ struct Endpoint::Impl {
   void raw(const Addr& to, const std::vector<u8>& b) {
     if (set.drop_every && ++sent % set.drop_every == 0) return;
     sockaddr_in s = to_sockaddr(to);
-    sendto(fd, b.data(), b.size(), 0, reinterpret_cast<sockaddr*>(&s), sizeof s);
+    sendto(fd, b.data(), b.size(), MSG_DONTWAIT, reinterpret_cast<sockaddr*>(&s), sizeof s);
   }
   // A kind that is repeated until acknowledged: `body` follows the seq.
   u32 reliable(const Addr& to, Kind k, const Writer& body) {
@@ -579,13 +580,15 @@ struct Endpoint::Impl {
 
   void loop() {
     std::vector<u8> buf(kMaxDatagram);
-    while (run) {
+    for (;;) {
       pollfd p{fd, POLLIN, 0};
       poll(&p, 1, 20);
       std::vector<std::function<void()>> out;
       {
         std::lock_guard lk(mu);
-        for (;;) {
+        if (!run) break;
+        // Release the lock between batches even if the socket stays readable.
+        for (int batch = 0; batch < 64; ++batch) {
           sockaddr_in s{};
           socklen_t len = sizeof s;
           ssize_t n = recvfrom(fd, buf.data(), buf.size(), MSG_DONTWAIT, reinterpret_cast<sockaddr*>(&s), &len);
@@ -597,15 +600,23 @@ struct Endpoint::Impl {
       }
       for (auto& fn : out) fn();
     }
+    // stop() queues the final events under mu before releasing the worker.
+    for (auto& fn : events) fn();
+    events.clear();
   }
 };
 
 Endpoint::Endpoint() : impl_(std::make_unique<Impl>()) {}
-Endpoint::~Endpoint() { stop(); }
+Endpoint::~Endpoint() {
+  on_room_event({});
+  on_conn_event({});
+  stop();
+}
 
 bool Endpoint::start(const Settings& s, std::string* error) {
   Impl& i = *impl_;
-  if (i.run) {
+  std::lock_guard lk(i.mu);
+  if (i.fd >= 0) {
     if (error) *error = "already running";
     return false;
   }
@@ -615,41 +626,80 @@ bool Endpoint::start(const Settings& s, std::string* error) {
     i.fd = -1;
     return false;
   };
+  i.fd = s.adopt_socket;
   if (s.id.empty() || s.id.size() > 16) return fail("the player id needs 1 to 16 characters");
-  Addr bind_to;
-  if (!resolve(s.bind, s.port, &bind_to)) return fail("cannot resolve the local address " + s.bind);
-  bind_to.port = s.port;
-  i.fd = socket(AF_INET, SOCK_DGRAM, 0);
-  if (i.fd < 0) return fail(std::string("socket: ") + std::strerror(errno));
+  if (i.fd < 0) {
+    Addr bind_to;
+    if (!resolve(s.bind, s.port, &bind_to)) return fail("cannot resolve the local address " + s.bind);
+    bind_to.port = s.port;
+    i.fd = socket(AF_INET, SOCK_DGRAM, 0);
+    if (i.fd < 0) return fail(std::string("cannot open a UDP socket: ") + std::strerror(errno));
+    sockaddr_in sa = to_sockaddr(bind_to);
+    if (bind(i.fd, reinterpret_cast<sockaddr*>(&sa), sizeof sa) != 0)
+      return fail("cannot open UDP port " + std::to_string(s.port) + ": " + std::strerror(errno));
+  }
+  sockaddr_in local{};
+  socklen_t len = sizeof local;
+  int type = 0;
+  socklen_t size = sizeof type;
+  if (getsockname(i.fd, reinterpret_cast<sockaddr*>(&local), &len) || local.sin_family != AF_INET ||
+      !local.sin_port || getsockopt(i.fd, SOL_SOCKET, SO_TYPE, &type, &size) || type != SOCK_DGRAM)
+    return fail("expected a bound IPv4 UDP socket");
   int one = 1;
   setsockopt(i.fd, SOL_SOCKET, SO_BROADCAST, &one, sizeof one);
-  sockaddr_in sa = to_sockaddr(bind_to);
-  if (bind(i.fd, reinterpret_cast<sockaddr*>(&sa), sizeof sa) != 0)
-    return fail("cannot open UDP port " + to_string(bind_to) + ": " + std::strerror(errno));
-  std::lock_guard lk(i.mu);
   i.set = s;
-  i.local_addr = bind_to;
+  i.set.adopt_socket = -1;
+  i.local_addr = {ntohl(local.sin_addr.s_addr), ntohs(local.sin_port)};
   i.peers.clear();
   for (const std::string& p : s.peers) {
     Addr a;
     if (resolve(p, s.port, &a)) i.peers.push_back(a);
   }
   i.instance = u32(i.rng()) | 1;
+  try {
+    i.thread = std::thread([&i] { i.loop(); });
+  } catch (const std::system_error& e) {
+    return fail(std::string("cannot start online play: ") + e.what());
+  }
   i.run = true;
-  i.thread = std::thread([&i] { i.loop(); });
   return true;
 }
 
 void Endpoint::stop() {
   Impl& i = *impl_;
-  if (!i.run.exchange(false)) return;
-  if (i.thread.joinable()) i.thread.join();
+  {
+    std::lock_guard lk(i.mu);
+    if (!i.run.exchange(false)) return;
+    if (i.have_room) i.emit_room(RoomEvent::RoomGone, {});
+    for (const auto& [id, conn] : i.conns) i.emit_conn(id, ConnEvent::Dead);
+    i.have_room = i.hosting = i.searching = false;
+    i.room = {};
+    i.conns.clear();
+    i.last_rx.clear();
+    i.pending.clear();
+    i.seen.clear();
+    i.found.clear();
+    i.join_state = 0;
+    ++i.generation;
+    i.cv.notify_all();
+    // Virtual ports belong to the game's open sockets. Only their packets expire.
+    for (auto& [port, queue] : i.vports) queue.clear();
+  }
+  i.thread.join();
+  std::lock_guard lk(i.mu);
   close(i.fd);
   i.fd = -1;
 }
 
 bool Endpoint::running() const { return impl_->run; }
-Addr Endpoint::local() const { return impl_->local_addr; }
+Addr Endpoint::local() const {
+  std::lock_guard lk(impl_->mu);
+  return impl_->local_addr;
+}
+Member Endpoint::identity() const {
+  std::lock_guard lk(impl_->mu);
+  return {impl_->set.id, impl_->set.name, {}};
+}
 size_t Endpoint::last_rx_count() const {
   std::lock_guard lk(impl_->mu);
   return impl_->last_rx.size();
@@ -667,6 +717,7 @@ void Endpoint::on_conn_event(std::function<void(u32, ConnEvent)> fn) {
 Room Endpoint::create_room(const std::vector<Attr>& attrs, u32 slots) {
   Impl& i = *impl_;
   std::lock_guard lk(i.mu);
+  if (!i.run) return {};
   i.room = {};
   for (u8& b : i.room.id) b = u8(i.rng());
   i.room.attrs = attrs;
@@ -689,9 +740,8 @@ std::vector<Room> Endpoint::search() {
   w.u32_(i.search_nonce);
   for (const Addr& p : i.peers) i.raw(p, w.b);
   if (i.set.lan) i.raw({0xffffffffu, i.set.port}, w.b);
-  lk.unlock();
-  std::this_thread::sleep_for(i.set.search_for);
-  lk.lock();
+  const auto generation = i.generation;
+  if (i.cv.wait_for(lk, i.set.search_for, [&] { return generation != i.generation; })) return {};
   i.searching = false;
   return i.found;
 }
@@ -713,7 +763,12 @@ bool Endpoint::join_room(const RoomId& id, const Addr& host, Room* joined, std::
   i.join_error.clear();
   i.join_host = host, i.join_id = id;
   i.join_seq = i.reliable(host, kJoin, w);
-  i.cv.wait_for(lk, kJoinWait, [&] { return i.join_state != 1; });
+  const auto generation = i.generation;
+  i.cv.wait_for(lk, kJoinWait, [&] { return i.join_state != 1 || generation != i.generation; });
+  if (generation != i.generation) {
+    if (error) *error = "online play stopped";
+    return false;
+  }
   if (i.join_state == 1) return fail("no answer");
   if (i.join_state == 3) return fail(i.join_error);
   i.join_state = 0;
@@ -784,18 +839,22 @@ void Endpoint::disconnect(u32 conn) {
 
 bool Endpoint::vport_open(u16 vport) {
   std::lock_guard lk(impl_->mu);
-  return impl_->vports.emplace(vport, std::deque<Packet>{}).second;
+  return impl_->run && impl_->vports.emplace(vport, std::deque<Packet>{}).second;
 }
 void Endpoint::vport_close(u16 vport) {
   std::lock_guard lk(impl_->mu);
   impl_->vports.erase(vport);
 }
 
-bool Endpoint::send(u16 from_vport, const Addr& to, u16 to_vport, const u8* data, size_t size) {
+bool Endpoint::send(u16 from_vport, const Addr& to, u16 to_vport, const u8* data, size_t size, bool members_only) {
   Impl& i = *impl_;
   if (size > kMaxDatagram - 16) return false;
   std::lock_guard lk(i.mu);
   if (!i.run) return false;
+  // Check and send under the same lock so a restart cannot send to a previous room's peer.
+  // Lost paths drop packets silently until signaling reports DEAD.
+  if (members_only && (!i.have_room || std::none_of(i.room.members.begin(), i.room.members.end(),
+                                                   [&](const Member& m) { return m.addr == to; }))) return true;
   Writer w = i.head(kData);
   w.u16_(from_vport), w.u16_(to_vport);
   w.bytes(data, size);
@@ -807,6 +866,7 @@ bool Endpoint::recv(u16 vport, Packet* out) {
   std::lock_guard lk(impl_->mu);
   auto it = impl_->vports.find(vport);
   if (it == impl_->vports.end() || it->second.empty()) return false;
+  if (!out) return true;
   *out = std::move(it->second.front());
   it->second.pop_front();
   return true;

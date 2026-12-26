@@ -2,7 +2,6 @@
 
 #include <algorithm>
 #include <cstring>
-#include <utility>
 
 namespace rt::online {
 namespace {
@@ -30,6 +29,7 @@ P2pSockets::Socket* P2pSockets::lookup(s32 fd) {
 
 s32 P2pSockets::socket() {
   std::lock_guard lk(mu_);
+  if (!ep_.running()) return -kNetDown;
   for (size_t i = 0; i < sockets_.size(); ++i) {
     if (sockets_[i].open) continue;
     sockets_[i].open = true;
@@ -66,15 +66,7 @@ s32 P2pSockets::sendto(s32 fd, const u8* buf, size_t len, s32 flags, const u8* a
   if (len > 65000 - 16) return -kMsgSize;  // Endpoint::send's payload limit
   Addr to{acfa::rd_be32(addr + 4), acfa::rd_be16(addr + 2)};
   if (!to.port) to.port = 3658;
-  // Connections are made to room members. Drop a lost path silently until signaling reports DEAD.
-  Room room;
-  if (ep_.in_room(&room)) {
-    for (const Member& m : room.members) {
-      if (!(m.addr == to)) continue;
-      if (!ep_.send(s->vport, to, acfa::rd_be16(addr + 8), buf, len)) return -kNetDown;
-      break;
-    }
-  }
+  if (!ep_.send(s->vport, to, acfa::rd_be16(addr + 8), buf, len, true)) return -kNetDown;
   return s32(len);
 }
 
@@ -83,9 +75,8 @@ s32 P2pSockets::recvfrom(s32 fd, u8* buf, size_t len, s32 flags, u8* addr, size_
   Socket* s = lookup(fd);
   if (!s) return -kBadFd;
   if (!s->vport || !buf || (flags & ~0x80) || !addr || alen < 16) return -kInvalid;
-  if (!s->ready && !ep_.recv(s->vport, &s->next)) return -kWouldBlock;
-  s->ready = false;
-  Packet p = std::move(s->next);
+  Packet p;
+  if (!ep_.recv(s->vport, &p)) return -kWouldBlock;
   addr[0] = 16;
   addr[1] = 2;
   acfa::wr_be16(addr + 2, p.from.port);
@@ -101,8 +92,9 @@ s32 P2pSockets::poll(s32 fd, u16 events, u16& revents) {
   std::lock_guard lk(mu_);
   Socket* s = lookup(fd);
   if (!s || !s->vport) return -kInvalid;
-  if ((events & kIn) && !s->ready) s->ready = ep_.recv(s->vport, &s->next);
-  revents = events & (kOut | (s->ready ? kIn : 0));
+  // Leave the packet on the endpoint so stopping also discards polled packets.
+  bool ready = (events & kIn) && ep_.recv(s->vport, nullptr);
+  revents = events & (kOut | (ready ? kIn : 0));
   return revents ? 1 : 0;
 }
 

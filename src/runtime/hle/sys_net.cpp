@@ -60,7 +60,7 @@ s32 sys_net_socket(s32 family, s32 type, s32 protocol) {
   return fail(SYS_NET_ENETDOWN);
 }
 s32 sys_net_socketclose(s32 s) {
-  if (!online::active()) return fail(SYS_NET_EBADF);
+  // The game can release a virtual port after the network goes down.
   return result(sockets().close(s));
 }
 s32 sys_net_bind(s32 s, u32 addr, u32 len) {

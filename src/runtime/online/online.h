@@ -43,6 +43,7 @@ struct Settings {
   std::chrono::milliseconds dead_after{12000};
   std::chrono::milliseconds search_for{700};  // how long a search collects answers
   int drop_every = 0;  // tests: every n-th outgoing datagram is lost (0: none)
+  int adopt_socket = -1;  // transfers a bound IPv4 UDP socket to start(), including on setup failure
 };
 
 // A room attribute as the matching library has them: `type` and `id` are the game's (type 2 basic
@@ -94,6 +95,7 @@ class Endpoint {
   void stop();
   bool running() const;
   Addr local() const;
+  Member identity() const;
   // How many peers' last-heard times are kept: room members and connection peers only (read by the test).
   size_t last_rx_count() const;
 
@@ -124,8 +126,8 @@ class Endpoint {
   // One virtual port per socket of the game. Datagrams for a closed port are dropped.
   bool vport_open(u16 vport);
   void vport_close(u16 vport);
-  bool send(u16 from_vport, const Addr& to, u16 to_vport, const u8* data, size_t size);
-  bool recv(u16 vport, Packet* out);  // false: nothing waiting
+  bool send(u16 from_vport, const Addr& to, u16 to_vport, const u8* data, size_t size, bool members_only = false);
+  bool recv(u16 vport, Packet* out);  // null out checks readiness without consuming a packet
 
  private:
   struct Impl;

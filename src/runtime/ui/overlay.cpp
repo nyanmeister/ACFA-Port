@@ -154,7 +154,7 @@ u16 g_pad_held = 0;  // controller buttons held during the last poll (window thr
 // System dialogs wait for input from the window thread. Only the worker waits, and the window
 // thread takes the result in tick() before letting the page handle input again.
 using acfa::settings::Online;
-std::future<std::optional<Online>> g_online_edit;
+std::future<bool> g_online_edit;
 
 // A display mode, or an exclusive fullscreen resolution or refresh rate, chosen on the screen: shown
 // at once, applied once the choice has rested kDisplaySettle seconds, or when the screen closes.
@@ -383,7 +383,7 @@ std::vector<Row> build_rows(int page) {
       r.kind = Kind::Action;
       r.value_note = value;
     };
-    toggle(kOnlinePlay, "ONLINE PLAY", o.enabled, "Turn online play on or off the next time the game starts");
+    toggle(kOnlinePlay, "ONLINE PLAY", online::active(), "Open or close the UDP port now. Turning off leaves your room");
     action(kPlayerName, "PLAYER NAME", o.player_name(),
            "Choose a name other players will see. Use up to 16 letters, digits, - or _");
     action(kPort, "PORT", std::to_string(o.port), "Set the UDP port on this computer (1024 to 65535, default 3658)");
@@ -391,10 +391,8 @@ std::vector<Row> build_rows(int page) {
     std::string players = o.peers.empty() ? "ADD PLAYER" : o.peers.front();
     if (o.peers.size() > 1) players += acfa::strprintf("  +%zu MORE", o.peers.size() - 1);
     action(kPlayers, "PLAYERS", players, "Manage who can reach this computer and whose rooms you search for");
-    const bool active = online::active();
-    std::string status = active ? "ON" : "OFF";
-    if (active != o.enabled) status += o.enabled ? "   (ON NEXT START)" : "   (OFF NEXT START)";
-    action(kOnlineStatus, "ONLINE NOW", status, "All changes on this page take effect the next time the game starts");
+    action(kOnlineStatus, "ONLINE NOW", online::session_status(),
+           "Changing your name, port, players or local search restarts online play and leaves your room");
     rows.back().enabled = false;
   } else {
     bindings::MouseSettings ms = bindings::mouse();
@@ -573,11 +571,11 @@ void toast(const std::string& s) {
   g_toast_until = Clock::now() + std::chrono::seconds(3);
 }
 
-// The dialog keyboard supplies printable ASCII. Address lookup belongs to the next session.
+// The dialog keyboard supplies printable ASCII.
 std::optional<Online> edit_online(Id id, Online o) {
   if (id == kOnlinePlay) {
     if (!sysdlg::confirm(acfa::strprintf(
-            "Turn on online play? Next time the game starts, it opens UDP port %d on this computer. "
+            "Turn on online play? This opens UDP port %d on this computer now. "
             "It exchanges game data only with the players listed here and, if LOCAL SEARCH is on, "
             "with computers on your local network. It contacts no server.", o.port)))
       return {};
@@ -638,8 +636,25 @@ std::optional<Online> edit_online(Id id, Online o) {
 
 // ---------------------------------------------------------------------------------------------
 // Actions (window thread, g_mu held).
-void save_online(const Online& o) {
-  if (!settings::set_online(o)) toast("COULD NOT SAVE ONLINE SETTINGS");
+// Keep the helper wait and address lookup off the window thread, just like the dialogs.
+void change_online(Online o, std::optional<Id> edit = {}) {
+  g_online_edit = std::async(std::launch::async, [o = std::move(o), edit]() mutable {
+    if (edit) {
+      auto result = edit_online(*edit, o);
+      if (!result) return true;
+      o = std::move(*result);
+    }
+    const Online old = settings::online();
+    if (online::active() && o.enabled && old.port == o.port && old.name == o.name &&
+        old.peers == o.peers && old.lan == o.lan) return true;
+    if (!o.enabled) online::set_online(false);
+    if (!settings::set_online(o)) return false;
+    if (!o.enabled) return true;
+    if (online::active()) online::set_online(false);
+    if (online::set_online(true)) return true;
+    o.enabled = false;
+    return settings::set_online(o);
+  });
 }
 
 void apply_choice(Row& r, int index) {
@@ -730,13 +745,14 @@ void apply_choice(Row& r, int index) {
     case kOnlinePlay:
     case kLocalSearch: {
       Online o = settings::online();
+      o.enabled = online::active();
       if (r.id == kOnlinePlay && index == 1 && !o.confirmed) {
-        g_online_edit = std::async(std::launch::async, edit_online, r.id, o);
+        change_online(o, r.id);
         return;
       }
       (r.id == kOnlinePlay ? o.enabled : o.lan) = index == 1;
-      save_online(o);
-      break;
+      change_online(o);
+      return;
     }
     default:
       break;
@@ -819,7 +835,8 @@ void defaults() {
     Online reset;
     reset.confirmed = o.confirmed;
     reset.bind = o.bind;
-    save_online(reset);
+    change_online(reset);
+    return;
   } else {
     bindings::reset_defaults(bindings::Layer::Menu);
     settings::save_bindings();
@@ -865,7 +882,11 @@ void activate() {
       apply_choice(r, r.index + 1 < int(r.options.size()) ? r.index + 1 : 0);
       break;
     case Kind::Action:
-      if (r.enabled) g_online_edit = std::async(std::launch::async, edit_online, r.id, settings::online());
+      if (r.enabled) {
+        Online o = settings::online();
+        o.enabled = online::active();
+        change_online(o, r.id);
+      }
       break;
     case Kind::Slider:
       break;
@@ -1247,7 +1268,7 @@ void tick() {
     g_repeat_dir = dir;
     g_repeat_at = Clock::time_point::max();
     if (g_online_edit.wait_for(std::chrono::seconds(0)) == std::future_status::ready) {
-      if (auto result = g_online_edit.get()) save_online(*result);
+      if (!g_online_edit.get()) toast("COULD NOT SAVE ONLINE SETTINGS");
       rebuild();
     }
     return;

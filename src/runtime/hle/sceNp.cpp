@@ -55,7 +55,7 @@ constexpr u32 kMinPoolSize = 128 * 1024;
 
 std::mutex g_mu;
 bool g_init = false, g_score_init = false;
-[[maybe_unused]] u32 g_manager_cb = 0, g_manager_cb_arg = 0;  // registered callback (kept: offline, never invoked)
+u32 g_manager_cb = 0, g_manager_cb_arg = 0;
 u32 g_basic_handler = 0, g_basic_arg = 0;
 // Local context ids (contexts hold no network state while offline).
 std::map<s32, bool> g_score_title_ctx, g_score_trans_ctx;
@@ -87,7 +87,7 @@ s32 sceNpInit(u32 poolsize, u32 poolptr) {
   if (!poolsize || !poolptr) return SCE_NP_ERROR_INVALID_ARGUMENT;
   if (poolsize < kMinPoolSize) return SCE_NP_ERROR_INSUFFICIENT_BUFFER;
   g_init = true;
-  if (online::active()) LOG_I("np", "sceNpInit: online as %s", online::identity().id.c_str());
+  if (online::active()) LOG_I("np", "sceNpInit: online as %s", online::endpoint().identity().id.c_str());
   else LOG_I("np", "sceNpInit: offline (no PSN account; manager status OFFLINE)");
   return CELL_OK;
 }
@@ -95,7 +95,7 @@ s32 sceNpTerm() {
   std::lock_guard lk(g_mu);
   if (!g_init) return SCE_NP_ERROR_NOT_INITIALIZED;
   g_init = false;
-  if (online::active()) close_online_contexts();
+  close_online_contexts();
   g_manager_cb = g_manager_cb_arg = 0;
   g_basic_handler = g_basic_arg = 0;
   return CELL_OK;
@@ -112,7 +112,7 @@ s32 sceNpManagerRegisterCallback(u32 cb, u32 arg) {
   std::lock_guard lk(g_mu);
   if (!g_init) return SCE_NP_ERROR_NOT_INITIALIZED;
   if (!cb) return SCE_NP_ERROR_INVALID_ARGUMENT;
-  g_manager_cb = cb;  // never invoked: the status never changes while offline
+  g_manager_cb = cb;
   g_manager_cb_arg = arg;
   return CELL_OK;
 }
@@ -129,7 +129,7 @@ s32 manager_query(const char* fn, u32 out, u32 out2 = 1) {
     // The game asks for all three before it creates its matching and signaling contexts, and
     // goes on only when each succeeds (an empty avatar address included).
     const std::string f = fn;
-    const online::Settings& me = online::identity();
+    const auto me = online::endpoint().identity();
     if (f == "sceNpManagerGetNpId") {  // SceNpId: the id's text (16) + terminator and padding, 36 in all
       std::memset(ppu::mem() + out, 0, 36);
       std::memcpy(ppu::mem() + out, me.id.data(), std::min<size_t>(me.id.size(), 16));
@@ -278,7 +278,7 @@ s32 sceNpScoreCreateTransactionCtx(s32 title_ctx) {
   if (!g_score_init) return SCE_NP_COMMUNITY_ERROR_NOT_INITIALIZED;
   if (!g_score_title_ctx.count(title_ctx)) return SCE_NP_COMMUNITY_ERROR_INVALID_ID;
   // Creating a transaction needs a signed-in user.
-  return offline("sceNpScoreCreateTransactionCtx", SCE_NP_COMMUNITY_ERROR_NO_LOGIN);
+  return offline_locked("sceNpScoreCreateTransactionCtx", SCE_NP_COMMUNITY_ERROR_NO_LOGIN);
 }
 s32 sceNpScoreDestroyTransactionCtx(s32 id) {
   std::lock_guard lk(g_mu);
@@ -345,6 +345,7 @@ struct Signaling {
 } g_signal;
 
 std::condition_variable_any g_ready;
+bool g_working = false;
 
 // All context state and event posting are serialized by g_mu. Never hold it across guest code.
 void log_call(const char* fn) {
@@ -356,11 +357,12 @@ const u8* read_bytes(u32 addr, u32 size) {
   return addr && vm::committed(addr, size) ? ppu::mem() + addr : nullptr;
 }
 
-s32 matching_request(const char* fn, u32 ctx) {
+s32 matching_request(const char* fn, u32 ctx, bool posted = false) {
   log_call(fn);
   if (!g_init) return SCE_NP_MATCHING_ERROR_NOT_INITIALIZED;
   if (!ctx || g_match.ctx != ctx) return SCE_NP_MATCHING_ERROR_CTX_NOT_FOUND;
-  return online::active() ? CELL_OK : offline_locked(fn, SCE_NP_ERROR_OFFLINE);
+  // The game fetches ROOM_DISAPPEARED twice after the link has gone down.
+  return posted || online::active() ? CELL_OK : offline_locked(fn, SCE_NP_ERROR_OFFLINE);
 }
 
 bool live_matching(u32 ctx) {
@@ -394,6 +396,7 @@ void close_matching() {
   online::endpoint().leave_room();
   g_signal.contexts.clear();
   g_match = {};
+  g_ready.notify_all();
 }
 
 void close_online_contexts() {
@@ -406,7 +409,11 @@ void close_online_contexts() {
 void matching_worker(std::stop_token stop) {
   auto& ep = online::endpoint();
   std::unique_lock lk(g_mu);
-  while (g_ready.wait(lk, stop, [] { return g_match.pending.has_value(); })) {
+  for (;;) {
+    g_working = false;
+    g_ready.notify_all();
+    if (!g_ready.wait(lk, stop, [] { return g_match.pending.has_value(); })) break;
+    g_working = true;
     Gui q = std::move(*g_match.pending);
     g_match.pending.reset();
     Result result;
@@ -458,6 +465,7 @@ void matching_worker(std::stop_token stop) {
         }
       }
     }
+    if (!online::active()) error = SCE_NP_ERROR_OFFLINE;
     if (!error) g_match.results.emplace(0, std::move(result));
     g_match.busy = false;
     post_gui(q.ctx, q.handler, q.event, error);
@@ -477,19 +485,17 @@ s32 sceNpMatchingCreateCtx(u32 npid, u32 handler, u32 arg, Ptr<be32> ctx_id) {
   g_match.ctx = id;
   g_match.handler = {handler, arg};
   *ctx_id = id;
-  if (online::active()) {
-    static std::jthread worker(matching_worker);
-    online::endpoint().on_room_event([id](online::RoomEvent e, const Room& room, const online::Member& who) {
-      std::lock_guard lk(g_mu);
-      if (id != g_match.ctx) return;
-      Room status;
-      status.id = room.id;
-      // The game removes every member listed in MEMBER_LEAVE.
-      if (e != online::RoomEvent::RoomGone) status.members.push_back(who);
-      post_room(e == online::RoomEvent::MemberJoined ? 5 : e == online::RoomEvent::MemberLeft ? 6 : 7,
-                std::move(status));
-    });
-  }
+  static std::jthread worker(matching_worker);
+  online::endpoint().on_room_event([id](online::RoomEvent e, const Room& room, const online::Member& who) {
+    std::lock_guard lk(g_mu);
+    if (id != g_match.ctx) return;
+    Room status;
+    status.id = room.id;
+    // The game removes every member listed in MEMBER_LEAVE.
+    if (e != online::RoomEvent::RoomGone) status.members.push_back(who);
+    post_room(e == online::RoomEvent::MemberJoined ? 5 : e == online::RoomEvent::MemberLeft ? 6 : 7,
+              std::move(status));
+  });
   return CELL_OK;
 }
 
@@ -498,8 +504,7 @@ s32 sceNpMatchingDestroyCtx(u32 id) {
   log_call(__func__);
   if (!g_init) return SCE_NP_MATCHING_ERROR_NOT_INITIALIZED;
   if (!id || id != g_match.ctx) return SCE_NP_MATCHING_ERROR_CTX_NOT_FOUND;
-  if (online::active()) close_matching();
-  else g_match = {};
+  close_matching();
   return CELL_OK;
 }
 
@@ -566,14 +571,13 @@ s32 get_result(u32 req, u32 buf, u32 size, u32 event) {
 
 s32 sceNpMatchingGetResult(u32 ctx, u32 req, u32 buf, u32 size, u32 event) {
   std::lock_guard lk(g_mu);
-  if (s32 err = matching_request(__func__, ctx)) return err;
+  if (s32 err = matching_request(__func__, ctx, g_match.results.contains(req))) return err;
   return req ? get_result(req, buf, size, event) : SCE_NP_MATCHING_ERROR_INVALID_ARG;
 }
 
 s32 sceNpMatchingGetResultGUI(u32 buf, u32 size, u32 event) {
   std::lock_guard lk(g_mu);
-  // The offline stub checks r3 as a context. Online this function has no context argument.
-  if (s32 err = matching_request(__func__, online::active() ? g_match.ctx : buf)) return err;
+  if (s32 err = matching_request(__func__, g_match.ctx, g_match.results.contains(0))) return err;
   return get_result(0, buf, size, event);
 }
 
@@ -589,8 +593,8 @@ s32 change_room(const char* fn, u32 ctx, u32 id, u32 req, u32 event, u32 value) 
     ep.leave_room();
     g_signal.contexts.clear();
   } else {
-    if (std::none_of(room.members.begin(), room.members.end(), [](const online::Member& m) {
-          return m.owner && m.id == online::identity().id;
+    if (std::none_of(room.members.begin(), room.members.end(), [me = ep.identity()](const online::Member& m) {
+          return m.owner && m.id == me.id;
         }))
       return SCE_NP_MATCHING_ERROR_INVALID_ARG;
     std::vector<Attr> attrs;
@@ -654,7 +658,7 @@ s32 sceNpSignalingCreateCtx(u32 npid, u32 handler, u32 arg, Ptr<be32> ctx_id) {
   if (!g_next_signaling_id) g_next_signaling_id = 1;
   g_signal.handlers[id] = {handler, arg};
   *ctx_id = id;
-  if (online::active()) online::endpoint().on_conn_event(connection_event);
+  online::endpoint().on_conn_event(connection_event);
   return CELL_OK;
 }
 
@@ -663,14 +667,12 @@ s32 sceNpSignalingDestroyCtx(u32 id) {
   log_call(__func__);
   if (!g_init) return SCE_NP_SIGNALING_ERROR_NOT_INITIALIZED;
   if (!g_signal.handlers.erase(id)) return SCE_NP_SIGNALING_ERROR_CTX_NOT_FOUND;
-  if (online::active()) {
-    std::erase_if(g_signal.contexts, [id](const auto& entry) {
-      if (entry.second != id) return false;
-      online::endpoint().disconnect(entry.first);
-      return true;
-    });
-    if (g_signal.handlers.empty()) online::endpoint().on_conn_event({});
-  }
+  std::erase_if(g_signal.contexts, [id](const auto& entry) {
+    if (entry.second != id) return false;
+    online::endpoint().disconnect(entry.first);
+    return true;
+  });
+  if (g_signal.handlers.empty()) online::endpoint().on_conn_event({});
   return CELL_OK;
 }
 
@@ -731,6 +733,25 @@ s32 sceNpSignalingTerminateConnection(u32 ctx, u32 conn) {
 }
 
 }  // namespace
+
+void online::np_changed(bool on) {
+  std::unique_lock lk(g_mu);
+  if (!on) {
+    // stop() wakes search and join. Finish their GUI callbacks (including UNLOAD)
+    // before a restart can let an old search join a room in the new session.
+    g_ready.wait(lk, [] { return !g_working && !g_match.pending; });
+    g_match.hosts.clear();
+  }
+  if (!g_manager_cb) return;
+  const s32 status = on ? SCE_NP_MANAGER_STATUS_ONLINE : SCE_NP_MANAGER_STATUS_OFFLINE;
+  sysutil::post_callback([cb = g_manager_cb, arg = g_manager_cb_arg, status](ppu::Ctx& cpu) {
+    {
+      std::lock_guard lk(g_mu);
+      if (cb != g_manager_cb || arg != g_manager_cb_arg) return;
+    }
+    hle::call_guest(cpu, cb, {u64(s64(status)), 0, arg});
+  });
+}
 
 static hle::Module s_module("sceNp", {
     HLE_FN(sceNpBasicAddPlayersHistory),

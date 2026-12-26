@@ -3,6 +3,7 @@
 // what, in which order), not read off the code. Run: acfa-online-test (exit status 0: all passed).
 // Uses 127.0.0.2 to 127.0.0.5 on UDP ports 36580 to 36583; one run at a time.
 #include <arpa/inet.h>
+#include <fcntl.h>
 #include <netinet/in.h>
 #include <sys/socket.h>
 #include <unistd.h>
@@ -42,9 +43,9 @@ constexpr u16 kPort = 36580;
 constexpr u32 kIpA = 0x7f000002, kIpB = 0x7f000003, kIpC = 0x7f000004, kIpD = 0x7f000005;
 
 struct Player {
-  Endpoint ep;
   std::mutex mu;
   std::vector<std::string> log;  // "joined:<id>@<addr>", "left:<id>", "gone", "conn:<n>:up", "conn:<n>:dead"
+  Endpoint ep;  // stop callbacks before destroying their log and lock
   Player() {
     ep.on_room_event([this](RoomEvent e, const Room&, const Member& who) {
       std::lock_guard lk(mu);
@@ -268,6 +269,52 @@ void second_start() {
          rooms.size() == 1 && rooms[0].id == made.id && rooms[0].host == Addr{kIpA, kPort});
 }
 
+void adopted_socket() {
+  Player a, b;
+  std::string err;
+  Settings s = settings("alpha", "127.0.0.2", {"127.0.0.3"});
+  int pair[2];
+  if (pipe(pair) != 0) return expect("create pipe", false);
+  s.adopt_socket = pair[0];
+  expect("reject a pipe with a reason", !a.ep.start(s, &err) && !err.empty() && !a.ep.running());
+  expect("only the adopted descriptor was closed", fcntl(pair[0], F_GETFD) == -1 && fcntl(pair[1], F_GETFD) >= 0);
+  close(pair[1]);
+
+  sockaddr_in addr{};
+  addr.sin_family = AF_INET;
+  addr.sin_addr.s_addr = htonl(kIpA);
+  addr.sin_port = htons(kPort + 1);
+  int fd = socket(AF_INET, SOCK_DGRAM, 0);
+  if (fd < 0 || bind(fd, reinterpret_cast<sockaddr*>(&addr), sizeof addr)) {
+    if (fd >= 0) close(fd);
+    return expect("bind host by hand", false);
+  }
+  s.bind = "invalid bind address";  // adoption must skip resolution and bind
+  s.adopt_socket = fd;
+  expect("start on the supplied socket", a.ep.start(s, &err));
+  if (!a.ep.running()) return;
+  expect("actual bound address and port", a.ep.local() == Addr{kIpA, kPort + 1});
+  expect("normal guest starts", b.ep.start(settings("bravo", "127.0.0.3", {"127.0.0.2:36581"}), &err));
+  Room made = a.ep.create_room(coop_attrs(), 2);
+  auto rooms = b.ep.search();
+  expect("guest finds and joins adopted host", rooms.size() == 1 && rooms[0].id == made.id &&
+         b.ep.join_room(rooms[0].id, rooms[0].host, nullptr, &err));
+  u32 conn = a.ep.connect("bravo");
+  expect("host connects", conn && eventually([&] { return a.ep.status(conn, nullptr) == 2; }));
+  const u8 byte = 42;
+  expect("unread packet before stop", a.ep.vport_open(6004) &&
+         b.ep.send(6001, a.ep.local(), 6004, &byte, 1) && eventually([&] { return a.ep.recv(6004, nullptr); }));
+  a.ep.stop();
+  expect("stop closes adopted socket", fcntl(fd, F_GETFD) == -1);
+  expect("stop reports room and connection loss once", a.count("gone") == 1 &&
+         a.count("conn:" + std::to_string(conn) + ":dead") == 1);
+  a.ep.create_room({}, 2);
+  expect("stopped endpoint stays empty", !a.ep.in_room() && !a.ep.status(conn, nullptr) && !a.ep.vport_open(6001));
+  expect("restart with a fresh room list", a.ep.start(settings("alpha", "127.0.0.2", {}), &err) &&
+         !a.ep.in_room() && !a.ep.last_rx_count());
+  expect("open virtual port survives without stale packets", !a.ep.vport_open(6004) && !a.ep.recv(6004, nullptr));
+}
+
 // Garbage and strangers: nothing here may crash or be answered.
 void hostile() {
   Player a, stranger;
@@ -334,6 +381,7 @@ void join_reply_origin() {
 }  // namespace
 
 int main() {
+  adopted_socket();
   room_visibility();
   peer_timestamps();
   second_start();

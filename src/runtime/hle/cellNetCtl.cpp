@@ -1,7 +1,4 @@
-// HLE: cellNetCtl (network connection control) and cellGameUpdate. The port has no network
-// interface: the connection state is permanently "disconnected", the network start dialog
-// finishes immediately with "not connected", and update checks report an error rather than a
-// fabricated "no update available".
+// HLE: cellNetCtl and cellGameUpdate follow the current online session.
 #include <cstring>
 
 #include "runtime/hle.h"
@@ -34,14 +31,31 @@ std::mutex g_mu;
 bool g_init = false, g_update_init = false;
 struct Handler {
   u32 func = 0, arg = 0;
+  bool connected = false;
 };
 Handler g_handlers[kHandlerMax];
+
+// The game takes "network up" from this callback alone. Remember the last state per
+// registration so a handler added during startup hears the transition only once.
+void notify(Handler& h, bool on) {
+  if (!h.func || h.connected == on) return;
+  h.connected = on;
+  sysutil::post_callback([slot = &h, func = h.func, arg = h.arg, on](ppu::Context& ctx) {
+    {
+      std::lock_guard lk(g_mu);
+      if (slot->func != func || slot->arg != arg) return;
+    }
+    // (previous state, new state, event, error, user argument). Link disconnected = 5.
+    if (on) hle::call_guest(ctx, func, {0, kStateIpObtained, 3, 0, arg});
+    else hle::call_guest(ctx, func, {kStateIpObtained, 0, 5, 0, arg});
+  });
+}
 
 s32 cellNetCtlInit() {
   std::lock_guard lk(g_mu);
   if (g_init) return CELL_NET_CTL_ERROR_NOT_TERMINATED;
   g_init = true;
-  LOG_I("netctl", "cellNetCtlInit: no network interface in this port; state is Disconnected");
+  LOG_I("netctl", "cellNetCtlInit: %s", online::active() ? "connected" : "disconnected");
   return CELL_OK;
 }
 s32 cellNetCtlTerm() {
@@ -66,11 +80,7 @@ s32 cellNetCtlAddHandler(u32 func, u32 arg, Ptr<bes32> hid) {
     if (g_handlers[i].func) continue;
     g_handlers[i] = {func, arg};
     *hid = i;
-    // Offline the state never changes and the handler is never called. Online the network is up
-    // from the start: the handler hears it once (prev state, new state, event, error, arg). The
-    // game takes "network up" from this call alone, not from cellNetCtlGetState.
-    if (online::active())
-      sysutil::post_callback([func, arg](ppu::Context& ctx) { hle::call_guest(ctx, func, {0, u64(kStateIpObtained), 3, 0, arg}); });
+    notify(g_handlers[i], online::active());
     return CELL_OK;
   }
   return CELL_NET_CTL_ERROR_HANDLER_MAX;
@@ -131,7 +141,7 @@ s32 cellNetCtlNetStartDialogLoadAsync(Ptr<NetStartDialogParam> param) {
   if (!param) return CELL_NET_CTL_ERROR_INVALID_ADDR;
   if (u32(param->type) >= 2) return CELL_NET_CTL_ERROR_INVALID_TYPE;
   if (u32(param->size) != 12) return CELL_NET_CTL_ERROR_INVALID_SIZE;
-  LOG_W("netctl", "network start dialog (type %u): no network available, finishing immediately", u32(param->type));
+  LOG_I("netctl", "network start dialog (type %u): finishing immediately", u32(param->type));
   sysutil::post_event(kNetStartLoaded, 0);
   sysutil::post_event(kNetStartFinished, 0);
   return CELL_OK;
@@ -143,7 +153,9 @@ s32 cellNetCtlNetStartDialogUnloadAsync(Ptr<NetStartDialogResult> result) {
   }
   if (!result) return CELL_NET_CTL_ERROR_INVALID_ADDR;
   if (u32(result->size) != 8) return CELL_NET_CTL_ERROR_INVALID_SIZE;
-  result->result = online::active() ? CELL_OK : CELL_NET_CTL_ERROR_NET_NOT_CONNECTED;
+  const bool connected = online::active();
+  result->result = connected ? CELL_OK : CELL_NET_CTL_ERROR_NET_NOT_CONNECTED;
+  LOG_I("netctl", "network start dialog result: %s", connected ? "connected" : "no network available");
   sysutil::post_event(kNetStartUnloaded, 0);
   return CELL_OK;
 }
@@ -186,6 +198,11 @@ s32 cellGameUpdateCheckFinishAsync(u32 cb, u32 userdata) {
 }
 
 }  // namespace
+
+void online::netctl_changed(bool on) {
+  std::lock_guard lk(g_mu);
+  for (auto& h : g_handlers) notify(h, on);
+}
 
 static hle::Module s_module("cellNetCtl", {
     HLE_FN(cellGameUpdateCheckFinishAsync),
