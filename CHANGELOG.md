@@ -1,12 +1,28 @@
 # Changelog
 
+## 0.7.6-linux.3 (2026-12-26)
+
+Settings that used to need the settings file are now in the game, and any joystick can be used.
+
+- **PC SETTINGS > CONTROLLERS** (Linux): every connected joystick is listed, a flight stick
+  included. The page shows what the device sends, and SET UP THIS CONTROLLER asks for each
+  control in turn ("press or move what should be CROSS"); a throttle lever may rest anywhere.
+  The setup is saved and applies at once. FORGET THIS SETUP removes it.
+- **PC SETTINGS > ONLINE**: online co-op between copies of this build, without a server. Switch
+  ONLINE PLAY on (the game asks once what that means), enter your name and the addresses of the
+  players you play with. It takes effect at once and can be switched off again the same way.
+  Off unless you switch it on. On Linux the game still has no network of its own: the launcher's
+  helper hands it the one UDP socket it asks for.
+- **COLOUR GRADE** and **GRADE STRENGTH** in PC SETTINGS > DISPLAY take effect at once. Beside
+  them, the last picture from a mission is shown with the original colours on the left and the
+  chosen grade on the right.
+- `--version` answers on any processor (two tables are now built at compile time; they used to
+  be filled by AVX2 code before the program read its arguments).
+
 ## 0.7.6-linux.2 (2026-12-25)
 
 Changes on the Linux branch, on top of 0.7.6.
 
-- **PC SETTINGS > CONTROLLERS** lists devices and lets Linux players check live inputs, set up joysticks and save or forget layouts without restarting.
-- **PC SETTINGS > ONLINE** lets you turn online play on or off, choose your name and port, search locally and manage players. Changes apply on restart.
-- **COLOUR GRADE** and **GRADE STRENGTH** in PC SETTINGS > DISPLAY take effect at once, with a split preview of the game's picture.
 - **A window closed from outside no longer crashes the game.** When another program destroyed
   the game's window, X11 reported an error, Xlib ended the process through `exit()`, and the
   game's threads crashed while it shut down. X11 errors are now logged, and a lost window ends
