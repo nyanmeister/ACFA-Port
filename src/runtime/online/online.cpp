@@ -229,6 +229,8 @@ struct Endpoint::Impl {
 
   int join_state = 0;  // 0 idle, 1 waiting, 2 joined, 3 refused
   u32 join_seq = 0;
+  Addr join_host;  // who the pending join asked, and for which room: only that answer counts
+  RoomId join_id{};
   std::string join_error;
 
   std::map<u16, std::deque<Packet>> vports;
@@ -451,7 +453,7 @@ struct Endpoint::Impl {
           else if (m.owner) m.addr = from;         // the host, as we reach it
           joined.members.push_back(std::move(m));
         }
-        if (!r.ok || join_state != 1 || of != join_seq) return;
+        if (!r.ok || join_state != 1 || of != join_seq || !(from == join_host) || joined.id != join_id) return;
         joined.host = from;
         room = std::move(joined);
         slots = joined_slots;
@@ -463,7 +465,7 @@ struct Endpoint::Impl {
       case kRefused: {
         u32 of = r.u32_();
         std::string why = r.str();
-        if (!r.ok || join_state != 1 || of != join_seq) return;
+        if (!r.ok || join_state != 1 || of != join_seq || !(from == join_host)) return;
         join_error = why;
         join_state = 3;
         cv.notify_all();
@@ -709,6 +711,7 @@ bool Endpoint::join_room(const RoomId& id, const Addr& host, Room* joined, std::
   w.str(i.set.id), w.str(i.set.name);
   i.join_state = 1;
   i.join_error.clear();
+  i.join_host = host, i.join_id = id;
   i.join_seq = i.reliable(host, kJoin, w);
   i.cv.wait_for(lk, kJoinWait, [&] { return i.join_state != 1; });
   if (i.join_state == 1) return fail("no answer");

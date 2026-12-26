@@ -2,6 +2,12 @@
 // playing a host, a guest and a latecomer. Expectations are written from the design (who learns
 // what, in which order), not read off the code. Run: acfa-online-test (exit status 0: all passed).
 // Uses 127.0.0.2 to 127.0.0.5 on UDP ports 36580 to 36583; one run at a time.
+#include <arpa/inet.h>
+#include <netinet/in.h>
+#include <sys/socket.h>
+#include <unistd.h>
+
+#include <atomic>
 #include <chrono>
 #include <cstdio>
 #include <mutex>
@@ -33,7 +39,7 @@ bool eventually(F&& f, int ms = 3000) {
 }
 
 constexpr u16 kPort = 36580;
-constexpr u32 kIpA = 0x7f000002, kIpB = 0x7f000003, kIpC = 0x7f000004;
+constexpr u32 kIpA = 0x7f000002, kIpB = 0x7f000003, kIpC = 0x7f000004, kIpD = 0x7f000005;
 
 struct Player {
   Endpoint ep;
@@ -276,6 +282,55 @@ void hostile() {
   expect("the host heard of nobody", !a.saw("joined:mallory@127.0.0.5:36580"));
 }
 
+// A yes to a join counts only from the host that was asked, and only for the room that was asked
+// for. The replies here are written by hand from the wire format, from sockets that are not
+// endpoints: 127.0.0.4 is a peer B allows but did not ask; 127.0.0.5 is the host B asked, saying
+// yes for a different room. B's Join is the first reliable message of a fresh endpoint, seq 1;
+// the replies try 1 to 8 anyway, as someone who cannot see it would.
+void join_reply_origin() {
+  auto reply_from = [](const char* ip, u8 room_byte, std::atomic<bool>& stop) {
+    return std::thread([=, &stop] {
+      int fd = socket(AF_INET, SOCK_DGRAM, 0);
+      sockaddr_in me{}, to{};
+      me.sin_family = to.sin_family = AF_INET;
+      me.sin_port = to.sin_port = htons(kPort);
+      inet_pton(AF_INET, ip, &me.sin_addr);
+      inet_pton(AF_INET, "127.0.0.3", &to.sin_addr);
+      if (bind(fd, reinterpret_cast<sockaddr*>(&me), sizeof me) != 0) std::printf("FAIL cannot bind %s\n", ip), ++g_failed;
+      for (int round = 0; round < 15 && !stop; ++round) {
+        for (u8 of = 1; of <= 8; ++of) {
+          std::vector<u8> d = {'A', 'C', 'F', 'A', 1, 6 /* Joined */, 0xDE, 0xAD, 0xBE, 0xEF /* instance */};
+          d.insert(d.end(), {0, 0, 0, u8(0x60 + of)});  // the reply's own seq
+          d.insert(d.end(), {0, 0, 0, of});             // the Join's seq it claims to answer
+          d.insert(d.end(), 28, room_byte);             // room id
+          d.insert(d.end(), {2, 2, 0});                 // slots, members, no attributes
+          d.insert(d.end(), {7, 'm', 'a', 'l', 'l', 'o', 'r', 'y', 1, 'M', 1, 0, 0, 0, 0, 0, 0});  // the owner
+          d.insert(d.end(), {5, 'b', 'r', 'a', 'v', 'o', 1, 'B', 0, 0, 0, 0, 0, 0, 0});            // the joiner
+          sendto(fd, d.data(), d.size(), 0, reinterpret_cast<sockaddr*>(&to), sizeof to);
+        }
+        std::this_thread::sleep_for(milliseconds(100));
+      }
+      close(fd);
+    });
+  };
+  RoomId asked;
+  asked.fill(0x11);
+  struct Case { const char* what; const char* from; u8 room_byte; };
+  for (const Case& c : {Case{"another peer's yes", "127.0.0.4", 0x11}, Case{"the asked host's yes for another room", "127.0.0.5", 0x5A}}) {
+    Player b;
+    std::string err;
+    b.ep.start(settings("bravo", "127.0.0.3", {"127.0.0.4", "127.0.0.5"}), &err);
+    std::atomic<bool> stop{false};
+    std::thread t = reply_from(c.from, c.room_byte, stop);
+    Room got;
+    bool joined = b.ep.join_room(asked, {kIpD, kPort}, &got, &err);
+    stop = true;
+    t.join();
+    expect(std::string(c.what) + " does not join us", !joined && err == "no answer");
+    expect(std::string(c.what) + " leaves us in no room", !b.ep.in_room(nullptr));
+  }
+}
+
 }  // namespace
 
 int main() {
@@ -285,6 +340,7 @@ int main() {
   play(0);
   play(3);
   hostile();
+  join_reply_origin();
   std::printf("%d checks, %d failed\n", g_checked, g_failed);
   return g_failed ? 1 : 0;
 }
