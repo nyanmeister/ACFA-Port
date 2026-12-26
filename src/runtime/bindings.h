@@ -69,6 +69,7 @@ int apply_deadzone(int value, int percent, int full = 32767);  // signed stick o
 // centre, Y down).
 struct PadIn {
   u32 down = 0;
+  u32 suppressed = 0;  // still held from PC SETTINGS, so the combo can wait for both releases
   u8 lt = 0, rt = 0;
   u8 lx = 128, ly = 128, rx = 128, ry = 128;
 };
@@ -104,13 +105,15 @@ void reset_defaults(Layer l);     // that layer's bindings (mouse settings stay)
 u32 key_code(const std::string& name);  // keyboard or mouse input name as in the file -> code (0 if unknown)
 u32 pad_code(const std::string& name);  // controller input name ("A", "Paddle1", ...) -> code (0 if unknown)
 std::string input_name(u32 code);       // code -> the name used in the file ("" if unknown)
-// Keys the window keeps for itself (F1 PC settings, F11 fullscreen) cannot be bound.
+// Keys the window keeps for itself (F1 mouse capture, F2 PC SETTINGS, F11 fullscreen) cannot be bound.
 bool bindable(u32 code);
 
 // Current keys / mouse buttons / wheel, and the controllers' state when there is one (`pad`; null:
 // none connected). `deliver`: this state goes to the game (cellPadGetData): presses since the
 // previous delivery count as down even if already released (input_taps_take).
-PadOut sample(bool deliver, const PadIn* pad = nullptr);
+// When detecting the combo, return controller START and SELECT separately, including buttons
+// held through the close. Their release is tracked together. Keyboard bindings stay in PadOut.
+PadOut sample(bool deliver, const PadIn* pad = nullptr, u16* combo = nullptr);
 // The pad button a control's keys press in missions under the game's current button assignment
 // ("R1", ...; "" when the control is not a button action or the assignment is not known yet).
 std::string mission_button(size_t c);

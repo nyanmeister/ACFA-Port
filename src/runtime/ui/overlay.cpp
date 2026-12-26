@@ -27,6 +27,7 @@
 #include "common/settings_file.h"
 #include "runtime/bindings.h"
 #include "runtime/config.h"
+#include "runtime/game/menu_mouse.h"
 #include "runtime/gamepads.h"
 #include "runtime/gpu/d3d11_device.h"
 #include "runtime/gpu/display.h"
@@ -47,7 +48,7 @@ using Clock = std::chrono::steady_clock;
 enum class Kind { Choice, Action, Slider, Binding, Buttons };
 enum Id { kFps, kMode, kMonitor, kWindow, kFsResolution, kFsRefresh, kRenderScale, kGrade, kGradeStrength,
           kMouseMode, kSensitivityX, kSensitivityY, kInvertX, kInvertY, kArenaFixes, kSkipIntro, kPadBackground, kBind, kButtons,
-          kOnlinePlay, kPlayerName, kPort, kLocalSearch, kPlayers, kOnlineStatus, kDevice, kSetup, kForget, kZones, kZone };
+          kOnlinePlay, kPlayerName, kPort, kLocalSearch, kPlayers, kOnlineStatus, kDevice, kSetup, kForget, kZones, kZone, kCombo };
 constexpr const char* kGrades[] = {"off", "horizon", "ember", "clarity"};
 
 struct Row {
@@ -97,6 +98,8 @@ enum class State { Closed, Open, Closing };
 std::recursive_mutex g_mu;
 std::atomic<State> g_state{State::Closed};
 std::atomic<bool> g_open_request{false};
+enum class Request { None, Open, Close, Back };
+std::atomic<Request> g_shortcut{Request::None};
 int g_page = 0, g_focus = 0, g_slot = 0, g_scroll = 0;
 bool g_capturing = false;
 std::vector<Row> g_rows;
@@ -107,6 +110,7 @@ int g_client_w = 1280, g_client_h = 720;
 bool g_drag_slider = false;
 std::atomic<u16> g_suppress[4];
 u16 g_pad_held = 0;  // controller buttons held during the last poll (window thread)
+u16 g_open_buttons = 0;  // buttons already down when a shortcut opened the screen
 // System dialogs wait for input from the window thread. Only the worker waits, and the window
 // thread takes the result in tick() before letting the page handle input again.
 using acfa::settings::Online;
@@ -184,10 +188,13 @@ void apply_pending_display() {
   if (p.mode && to_full) settings::set_mode(p.m);
 }
 
-// The install question the game shows behind the screen: answered with Circle once the screen
-// closes, but not before the question can take it.
+// Only a dialog the port started needs a Circle press on close.
+enum class Behind { Install, Menu, Pause };
+Behind g_behind = Behind::Install;
 constexpr double kQuestionReady = 1.0, kPressTime = 0.15, kAfterPress = 0.3;
 Clock::time_point g_task_started;
+Clock::time_point g_pause_deadline;
+std::atomic<s64> g_start_to{0};  // nonzero until PAUSE appears or times out
 std::atomic<s64> g_cancel_from{0}, g_cancel_to{0}, g_closed_at{0};  // steady-clock ticks
 s64 ticks(Clock::time_point t) { return t.time_since_epoch().count(); }
 Clock::time_point after(Clock::time_point t, double seconds) {
@@ -411,6 +418,12 @@ std::vector<Row> build_rows(int page) {
     zones.id = kZones;
     zones.label = "DEAD ZONES";
     zones.help = zones.value_note = "Ignore small movements of sticks and triggers on all controllers";
+    Row& combo = rows.emplace_back();
+    combo.id = kCombo;
+    combo.label = "START + SELECT";
+    combo.options = {"OPENS THIS SCREEN", "OFF"};
+    combo.index = cfg().settings_combo ? 0 : 1;
+    combo.help = "Press both together, or F2, to open and close this screen from a menu or a mission";
   } else if (page == kOnlinePage) {
     const Online o = settings::online();
     auto row = [&](Id id, const char* label, const char* help) -> Row& {
@@ -905,6 +918,9 @@ void apply_choice(Row& r, int index) {
     case kPadBackground:
       settings::set_pad_background(index == 1);
       break;
+    case kCombo:
+      settings::set_settings_combo(index == 0);
+      break;
     case kOnlinePlay:
     case kLocalSearch: {
       Online o = settings::online();
@@ -1009,7 +1025,13 @@ void defaults() {
   rebuild();
 }
 
-void open_locked() {
+void update_client_size();
+
+void open_locked(Behind behind) {
+  g_behind = behind;
+  if (behind != Behind::Install) g_page = kControllersPage;
+  g_open_buttons = behind == Behind::Install ? 0 : 0xffff;
+  update_client_size();
   g_state = State::Open;
   g_pending = {};
   g_capturing = false;
@@ -1030,12 +1052,17 @@ void close_locked() {
   apply_pending_display();  // a display choice not applied yet
   g_capturing = false;
   for (auto& s : g_suppress) s = g_pad_held;  // the closing press stays with the screen
-  // The install question behind the screen takes a Circle press, then the screen goes away.
-  auto from = std::max(after(Clock::now(), 0.05), after(g_task_started, kQuestionReady));
-  g_cancel_from = ticks(from);
-  g_cancel_to = ticks(after(from, kPressTime));
-  g_closed_at = ticks(after(from, kPressTime + kAfterPress));
-  g_state = State::Closing;
+  if (g_behind == Behind::Menu) {
+    g_state = State::Closed;
+    gpu::window_refresh_cursor();
+  } else {
+    auto from = after(Clock::now(), 0.05);
+    if (g_behind == Behind::Install) from = std::max(from, after(g_task_started, kQuestionReady));
+    g_cancel_from = ticks(from);
+    g_cancel_to = ticks(after(from, kPressTime));
+    g_closed_at = ticks(after(from, kPressTime + kAfterPress));
+    g_state = State::Closing;
+  }
   if (g_restore_capture) gpu::window_set_mouse_capture(true);
   LOG_I("ui", "PC SETTINGS closed");
 }
@@ -1045,7 +1072,7 @@ void back_or_close() {
   g_zones = false;
   g_drag_slider = false;
   rebuild();
-  g_focus = list_rows() - 1;
+  g_focus = int(std::ranges::find(g_rows, kZones, &Row::id) - g_rows.begin());
 }
 
 void activate() {
@@ -1242,6 +1269,23 @@ void open_from_menu() {
   g_open_request = true;  // opened on the window thread (tick)
 }
 
+bool shortcut_allowed() {
+  if (online::in_room() || sysdlg::active() || g_start_to) return false;
+  if (g_state == State::Closed) return true;
+  std::lock_guard<std::recursive_mutex> lk(g_mu);
+  return g_state == State::Open && !g_capturing && !g_edit.valid() && (!g_pad_view.setup || g_pad_view.setup->done());
+}
+
+void request_settings() {
+  if (!shortcut_allowed()) return;
+  if (g_state == State::Open) g_shortcut = Request::Close;
+  else if (game::input_context() != game::InputContext::Screen) g_shortcut = Request::Open;
+}
+
+void request_pad_back() {
+  if (g_state == State::Open) g_shortcut = Request::Back;
+}
+
 void decline_install() {
   std::lock_guard<std::recursive_mutex> lk(g_mu);
   if (g_state != State::Closed) return;
@@ -1259,8 +1303,12 @@ void close() {
 }
 
 PadMode pad_mode() {
-  State s = g_state.load(std::memory_order_relaxed);
-  if (s == State::Closed) return PadMode::Normal;
+  State s = g_state.load();
+  if (s == State::Closed) {
+    s64 until = g_start_to.load();
+    if (!until) return PadMode::Normal;
+    return ticks(Clock::now()) < until ? PadMode::Start : PadMode::Idle;
+  }
   if (s == State::Open) return PadMode::Idle;
   s64 now = ticks(Clock::now());
   return now >= g_cancel_from.load() && now < g_cancel_to.load() ? PadMode::Cancel : PadMode::Idle;
@@ -1423,12 +1471,51 @@ void on_wheel(int delta) {
   g_scroll = std::clamp(g_scroll, 0, std::max(0, n - kVisibleRows));
 }
 
-void tick() {
+// The game's menu probe stops while PC SETTINGS is up. Keep the screen closed until
+// the probe sees PAUSE, and hold the rest of the controller idle during the wait.
+static void handle_shortcut() {
+  Request request = g_shortcut.exchange(Request::None);
   if (g_open_request.exchange(false)) {
     std::lock_guard<std::recursive_mutex> lk(g_mu);
-    update_client_size();
-    if (g_state == State::Closed) open_locked();
+    g_start_to = 0;
+    if (g_state == State::Closed) open_locked(Behind::Install);
+    return;
   }
+  if (g_start_to) {
+    auto now = Clock::now();
+    if (online::in_room() || sysdlg::active() || g_state != State::Closed) {
+      g_start_to = 0;
+    } else if (now > g_pause_deadline) {
+      g_start_to = 0;
+      LOG_W("ui", "PC SETTINGS: PAUSE did not appear within one second");
+    } else if (ticks(now) >= g_start_to && game::input_context() == game::InputContext::Menu) {
+      std::lock_guard<std::recursive_mutex> lk(g_mu);
+      open_locked(Behind::Pause);
+      g_start_to = 0;
+    }
+    return;
+  }
+  if (request == Request::None || !shortcut_allowed()) return;
+  std::lock_guard<std::recursive_mutex> lk(g_mu);
+  if (request == Request::Open && g_state == State::Closed) {
+    switch (game::input_context()) {
+      case game::InputContext::Menu: open_locked(Behind::Menu); break;
+      case game::InputContext::Gameplay: {
+        auto now = Clock::now();
+        g_pause_deadline = after(now, 1.0);
+        g_start_to = ticks(after(now, kPressTime));
+        break;
+      }
+      case game::InputContext::Screen: break;
+    }
+  } else if (g_state == State::Open) {
+    if (request == Request::Close) close_locked();
+    if (request == Request::Back && !g_pad_view.setup) back_or_close();
+  }
+}
+
+void tick() {
+  handle_shortcut();
   State st = g_state.load();
   if (st == State::Closed) return;
   if (st == State::Closing) {
@@ -1455,13 +1542,16 @@ void tick() {
       float x = xs.Gamepad.sThumbLX / 32768.0f, y = xs.Gamepad.sThumbLY / 32768.0f;
       if (std::fabs(x) + std::fabs(y) > std::fabs(lx) + std::fabs(ly)) lx = x, ly = y;
     }
+  // A remapped START or SELECT can also be a navigation button, including Back.
+  g_pad_held = buttons;
+  g_open_buttons &= buttons;
+  buttons &= ~g_open_buttons;
   u16 pressed = u16(buttons & ~g_pad_prev);
   g_pad_prev = buttons;
   int stick = (ly > 0.55f ? 1 : 0) | (ly < -0.55f ? 2 : 0) | (lx < -0.55f ? 4 : 0) | (lx > 0.55f ? 8 : 0);
   int stick_pressed = stick & ~g_stick_prev;
   g_stick_prev = stick;
   std::lock_guard<std::recursive_mutex> lk(g_mu);
-  g_pad_held = buttons;
   // Moving the stick under test must not change the selected slider or its value.
   if (g_zones) stick = stick_pressed = 0;
   if (g_capturing) {  // bindings are keyboard and mouse inputs: the controller can only cancel
@@ -1538,7 +1628,9 @@ void tick() {
   if (pressed & XINPUT_GAMEPAD_X) clear_slot();
   if (pressed & XINPUT_GAMEPAD_LEFT_SHOULDER) set_page(g_page - 1);
   if (pressed & XINPUT_GAMEPAD_RIGHT_SHOULDER) set_page(g_page + 1);
-  if (pressed & (XINPUT_GAMEPAD_B | XINPUT_GAMEPAD_START)) back_or_close();
+  // With the combo enabled, the pad reader reports a single START after the chord window.
+  if ((pressed & XINPUT_GAMEPAD_B) || ((pressed & XINPUT_GAMEPAD_START) && (!cfg().settings_combo || online::in_room())))
+    back_or_close();
 }
 
 u16 pad_suppressed(u32 port, u16 buttons) {
@@ -2015,10 +2107,10 @@ const char* short_control(bindings::PadInput input) {
   }
 }
 
-void draw_inputs(const ControllerView& v, bool zones) {
+void draw_inputs(const ControllerView& v) {
   if (!v.reading || v.uses.size() != v.raw.signals()) return;
   const auto& raw = v.raw;
-  float y = zones || (v.setup && v.setup->done()) ? 378 : 328;
+  float y = v.setup && !v.setup->done() ? 328 : 378;
   std::string title = "LIVE INPUT";
   if (v.banks() > 1) title += acfa::strprintf("    %d / %d    PAGE UP / DOWN", v.bank + 1, v.banks());
   text(title, g_gfx.row, 94, y, kRowR, y + 28, 0.8f);
@@ -2160,7 +2252,7 @@ void draw(const Snapshot& s, u32 w, u32 h) {
   reset_transform();
   color(0);  // a page of its own, as the game's settings screens
   fill_rect(0, 0, float(w), float(h));
-  if (s.closing) return;  // black while the install question behind it is answered
+  if (s.closing) return;  // black while the dialog behind it is answered
   Canvas c = canvas_for(int(w), int(h));
   set_canvas(c);
 
@@ -2185,7 +2277,7 @@ void draw(const Snapshot& s, u32 w, u32 h) {
   int n = int(s.rows.size()) - 1;
   const auto& setup = s.controller.setup;
   if (setup) draw_setup(*setup, s.controller.selection);
-  if (s.page == kControllersPage) draw_inputs(s.controller, zones);
+  if (s.page == kControllersPage) draw_inputs(s.controller);
   bool comparing = s.focus >= 0 && s.focus < n && grade_row(s.rows[size_t(s.focus)].id);
   for (int v = 0; !setup && v < kVisibleRows && s.scroll + v < n; ++v) {
     int i = s.scroll + v;

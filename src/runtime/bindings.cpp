@@ -159,7 +159,7 @@ const char* const kPadNames[kPadInputCount] = {
     "Misc3", "Misc4", "Misc5", "Misc6",
 };
 // [gamepad] entries that are not controls.
-const char* const kPadSettings[] = {"lstick", "rstick", "background", "ignore"};
+const char* const kPadSettings[] = {"lstick", "rstick", "background", "settings_combo", "ignore"};
 
 std::mutex g_mu;  // bindings change on the window thread (PC SETTINGS) while pads are read
 std::vector<u32> g_bind[kControlCount];
@@ -279,6 +279,7 @@ void parse_gamepad(const acfa::Ini& ini) {
     for (char& ch : item) ch = char(std::tolower(u8(ch)));
     if (!item.empty()) cfg().pad_ignore.push_back(item);
   }
+  cfg().settings_combo = !equal_ci(trim(ini.get_or("gamepad", "settings_combo", "on")), "off");
   if (auto v = ini.get("gamepad", "background")) {
     std::string s = trim(*v);
     cfg().pad_background = !(equal_ci(s, "false") || s == "0" || equal_ci(s, "off") || equal_ci(s, "no"));
@@ -334,7 +335,7 @@ std::string input_name(u32 code) {
   return "";
 }
 
-bool bindable(u32 code) { return code != VK_F1 && code != VK_F11 && !input_name(code).empty(); }
+bool bindable(u32 code) { return code != VK_F1 && code != VK_F2 && code != VK_F11 && !input_name(code).empty(); }
 
 void load(const acfa::Ini& ini) {
   parse_keyboard(ini);
@@ -419,8 +420,9 @@ void reset_defaults(Layer l) {
     parse_section(acfa::Ini::parse(std::string("[keyboard]\n") + acfa::settings::default_keyboard_text()), "keyboard", g_bind);
 }
 
-PadOut sample(bool deliver, const PadIn* pad) {
+PadOut sample(bool deliver, const PadIn* pad, u16* combo) {
   PadOut o;
+  if (combo) *combo = 0;
   // The keyboard and mouse count while the window has the focus; whether the controllers do
   // without it is the caller's matter (gamepads.h).
   const bool focus = input_has_focus();
@@ -521,6 +523,10 @@ PadOut sample(bool deliver, const PadIn* pad) {
       if ((is_l2 || is_r2) && trigger) {
         const int travel = code == kPad + kPadLT ? pad ? pad->lt : 0 : pad ? pad->rt : 0;
         if (travel > 0) (is_l2 ? o.l2p : o.r2p) = std::max(is_l2 ? o.l2p : o.r2p, travel);
+        continue;
+      }
+      if (combo && k.kind == Kind::D1 && (k.bit == START || k.bit == SELECT)) {
+        if (pad && ((pad->down | pad->suppressed) & (1u << (code - kPad)))) *combo |= k.bit;
         continue;
       }
       if (!down(code)) continue;

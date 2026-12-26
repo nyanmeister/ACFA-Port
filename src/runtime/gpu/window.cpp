@@ -411,6 +411,10 @@ LRESULT CALLBACK wndproc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
     case WM_KEYDOWN:
     case WM_SYSKEYDOWN: {
       bool repeat = lp & (1 << 30);
+      if (wp == VK_F2) {
+        if (!repeat && !dialog && !input_isolated()) ui::request_settings();
+        return 0;
+      }
       if (!repeat && (wp == VK_F11 || (wp == VK_RETURN && msg == WM_SYSKEYDOWN && (lp & (1 << 29))))) {
         settings::toggle_fullscreen();
         return 0;  // not passed to the game's key bindings
@@ -436,6 +440,7 @@ LRESULT CALLBACK wndproc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
     }
     case WM_KEYUP:
     case WM_SYSKEYUP:
+      if (wp == VK_F2) return 0;
       input_key(u32(wp), false);  // releases always reach the key state (no stuck keys)
       if (overlay && !dialog) ui::on_key(u32(wp), false, false);
       if (msg == WM_SYSKEYUP && wp != VK_F10 && wp != VK_MENU) break;

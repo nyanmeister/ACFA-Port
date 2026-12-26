@@ -323,6 +323,32 @@ void focus_gates_the_keyboard_not_the_controller() {
   g_keys[VK_RETURN] = false;
 }
 
+void settings_shortcut() {
+  expect("F2 is reserved", bindable(key_code("F2")), 0);
+  expect("F3 can be bound", bindable(key_code("F3")), 1);
+  load_with("settings_combo = off\n");
+  expect("combo off", rt::cfg().settings_combo, 0);
+  load_with("start = Paddle1\nselect = Touchpad\n");
+  expect("combo defaults on", rt::cfg().settings_combo, 1);
+  g_context = rt::game::InputContext::Menu;
+  g_keys[VK_TAB] = true;
+  PadIn pad = pressed(kPadTouchpad);
+  u16 controller;
+  auto keys = sample(true, &pad, &controller);
+  expect("keyboard START stays separate", keys.d1, START);
+  expect("only SELECT on the controller", controller, SELECT);
+  pad.down |= 1u << kPadPaddle1;
+  keys = sample(true, &pad, &controller);
+  expect("both mapped buttons", controller, START | SELECT);
+  expect("same START on keyboard too", keys.d1, START);
+  g_keys[VK_TAB] = false;
+  pad.down = 0;
+  pad.suppressed = 1u << kPadPaddle1;
+  expect("closing button stays away from play", sample(true, &pad).d1, 0);
+  sample(true, &pad, &controller);
+  expect("combo still sees held START", controller, START);
+}
+
 void names_round_trip() {
   for (u32 i = 0; i < kPadInputCount; ++i) {
     std::string name = input_name(kPad + i);
@@ -346,6 +372,7 @@ int main() {
   buttons_are_buttons_keys_are_actions();
   focus_gates_the_keyboard_not_the_controller();
   names_round_trip();
+  settings_shortcut();
   std::printf("%d checks, %d failed\n", g_checked, g_failed);
   return g_failed ? 1 : 0;
 }

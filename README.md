@@ -73,6 +73,9 @@ Controllers work like the PS3 pad and can be connected at any time:
 
 All connected controllers play together as one pad. What a button does in a mission is set in the game's own options (ACSIS > OPTION > CONTROL OPTIONS).
 
+Press **START + SELECT** together or **F2** in a menu or mission (not while you are in an online room) to open **PC SETTINGS > CONTROLLERS**. Press either shortcut again to close. Missions pause while you adjust settings and resume when you close.
+Set **START + SELECT** to **OFF** (`[gamepad] settings_combo = off`) to remove the 150 ms wait for individual presses. F2 still works.
+
 **SYSTEM > PC SETTINGS > CONTROLLERS** lists connected controllers. Windows lists XInput and supported PlayStation controllers. Choose **DEAD ZONES** on either platform to ignore drift. Adjust each stick's X (left/right) and Y (up/down), L2 and R2 from 0% to 50% in 1% steps. The default is 0% for all six. The remaining travel scales smoothly to full. Each controller uses these settings before its inputs are combined with the others.
 
 Use Left and Right, the D-pad or the mouse. Move the stick to test it. On Linux the white marker shows the raw position, even inside the shaded dead zone. Use **BACK** or Esc to return. The values are saved in `[gamepad]` as `deadzone.leftx`, `deadzone.lefty`, `deadzone.rightx`, `deadzone.righty`, `deadzone.l2` and `deadzone.r2` (for example `deadzone.leftx = 12`).

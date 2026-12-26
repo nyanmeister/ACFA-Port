@@ -29,6 +29,8 @@
 #include "runtime/gpu/window.h"
 #include "runtime/input.h"
 #include "runtime/memory.h"
+#include "runtime/online/session.h"
+#include "runtime/pad_combo.h"
 #include "runtime/rsx/rsx.h"
 #include "runtime/sysdialog.h"
 #include "runtime/ui/overlay.h"
@@ -47,8 +49,8 @@ static_assert((u32(pads::kExtraPaddle4) << bindings::kPadGuide) == (1u << bindin
 static_assert((u32(pads::kExtraTouchpad) << bindings::kPadGuide) == (1u << bindings::kPadTouchpad));
 static_assert((u32(pads::kExtraMisc6) << bindings::kPadGuide) == (1u << bindings::kPadMisc6));
 
-// Digital1 (its other bits, SELECT 0x1, L3 0x2, R3 0x4 and START 0x8, come from the bindings)
-constexpr u16 UP = 0x10, RIGHT = 0x20, DOWN = 0x40, LEFT = 0x80;
+// Digital1
+constexpr u16 SELECT = 0x1, START = 0x8, UP = 0x10, RIGHT = 0x20, DOWN = 0x40, LEFT = 0x80;
 // Digital2
 constexpr u16 L2 = 0x1, R2 = 0x2, L1 = 0x4, R1 = 0x8, TRIANGLE = 0x10, CIRCLE = 0x20, CROSS = 0x40, SQUARE = 0x80;
 
@@ -67,6 +69,8 @@ u16 g_last[kPorts][24];
 bool g_have_last[kPorts] = {};
 bool g_was_held[kPorts] = {};     // the previous read found the controller held (system dialog, PC SETTINGS)
 u32 g_seen_release[kPorts] = {};  // sysdlg::released_count() at the previous read
+pads::Combo g_combo;
+bool g_settings_open = false;
 
 u8 axis(SHORT v) { return u8(std::clamp((int(v) + 32768) >> 8, 0, 255)); }
 
@@ -98,8 +102,10 @@ PadState read_port(u32 port, bool deliver = false) {
         {XINPUT_GAMEPAD_DPAD_LEFT, bindings::kPadDpadLeft},
         {XINPUT_GAMEPAD_DPAD_RIGHT, bindings::kPadDpadRight},
     };
-    for (const auto& k : kButtons)
+    for (const auto& k : kButtons) {
       if (b & k.xinput) in.down |= 1u << k.input;
+      else if (g.wButtons & k.xinput) in.suppressed |= 1u << k.input;
+    }
     if (g.bLeftTrigger > 30) in.down |= 1u << bindings::kPadLT;  // a trigger counts as pressed past 30 of 255
     if (g.bRightTrigger > 30) in.down |= 1u << bindings::kPadRT;
     in.down |= extra << bindings::kPadGuide;  // gamepads.h Extra, in PadInput's order from Guide on
@@ -116,8 +122,24 @@ PadState read_port(u32 port, bool deliver = false) {
   if (port == 0) {
     // Keyboard, mouse and controller bindings (bindings.h; the keyboard is always there on port 0).
     s.connected = true;
-    bindings::PadOut k = bindings::sample(deliver, xin ? &in : nullptr);
-    s.d1 |= k.d1;
+    bool enabled = deliver && xin && cfg().settings_combo && !online::in_room();
+    u16 buttons = 0;
+    bindings::PadOut k = bindings::sample(deliver, xin ? &in : nullptr, enabled ? &buttons : nullptr);
+    s.d1 = k.d1;
+    if (deliver) {  // connection and capability queries must not consume a press
+      bool open = ui::is_open();
+      if (enabled && (open != g_settings_open || !ui::shortcut_allowed())) g_combo.suppress();
+      g_settings_open = open;
+      auto out = g_combo.sample(pads::Combo::Clock::now(), buttons & START, buttons & SELECT, enabled);
+      if (out.toggle) ui::request_settings();
+      if (open && out.start) {
+        ui::request_pad_back();
+        g_combo.suppress();  // one BACK even if START stays down on the next page
+      } else if (!open) {
+        if (out.start) s.d1 |= START;
+        if (out.select) s.d1 |= SELECT;
+      }
+    }
     s.d2 |= k.d2;
     game::menu_pad_bits(&s.d1, &s.d2);  // clicks, right clicks and the wheel in the game's menus
     if (k.lx >= 0) s.lx = u8(k.lx);
@@ -156,6 +178,8 @@ s32 cellPadInit(u32 max) {
   if (g_init) return PAD_ERR_ALREADY_INITIALIZED;
   if (max == 0 || max > kMaxPads) return PAD_ERR_INVALID_PARAMETER;
   g_init = true;
+  g_combo = {};
+  g_settings_open = false;
   g_max = std::min(max, kPorts);
   std::fill(std::begin(g_have_last), std::end(g_have_last), false);
   LOG_I("pad", "cellPadInit(%u)", max);
@@ -189,9 +213,12 @@ s32 cellPadGetData(u32 port, Ptr<PadData> data) {
   if (held) {  // a system dialog or PC SETTINGS holds the controller: the game sees it at rest
     PadState idle;
     idle.connected = true;
-    if (ui_mode == ui::PadMode::Cancel && !sysdlg::active() && port == 0) {  // PC SETTINGS closed: the install question gets CANCEL
-      idle.d2 = CIRCLE;
-      idle.press[5] = 255;
+    if (!sysdlg::active() && port == 0) {
+      if (ui_mode == ui::PadMode::Start) idle.d1 = START;
+      if (ui_mode == ui::PadMode::Cancel) {
+        idle.d2 = CIRCLE;
+        idle.press[5] = 255;
+      }
     }
     s = idle;
   }

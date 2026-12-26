@@ -47,6 +47,7 @@ acfa::settings::Online online();  // [online] for the next start
 bool set_online(const acfa::settings::Online& o);  // false if the change could not be saved
 // [gamepad] background: controllers drive the game while another window has the focus.
 void set_pad_background(bool on);
+void set_settings_combo(bool on);
 bool set_deadzone(size_t axis, int percent);  // index in kDeadzoneKeys
 // Each part can be absent independently. Save both in one update.
 struct PadMapping {

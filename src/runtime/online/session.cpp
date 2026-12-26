@@ -65,6 +65,7 @@ bool set_online(bool on, std::string* error) {
 }
 
 bool active() { return g_endpoint.running(); }
+bool in_room() { return g_endpoint.running() && g_endpoint.in_room(); }
 Endpoint& endpoint() { return g_endpoint; }
 std::string session_status() {
   std::lock_guard lk(g_change);

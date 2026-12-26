@@ -112,6 +112,8 @@ const char* const kGamepadHead =
     "# Controllers drive the game while another window has the focus (false: only while the game's\n"
     "# window has it)\n"
     "background = true\n"
+    "# START + SELECT opens and closes PC SETTINGS offline (on or off). F2 works either way.\n"
+    "settings_combo = on\n"
     "# Controllers the game leaves alone: parts of their names as the log shows them (\"... connected\"),\n"
     "# separated by commas; for a device that is not the controller you play with\n"
     "ignore =\n";
@@ -158,7 +160,7 @@ const char* const kKeyboardHead =
     "#   lstick_up lstick_down lstick_left lstick_right rstick_up rstick_down rstick_left rstick_right\n"
     "#   quick_turn_left quick_turn_right two_stage_turn_left two_stage_turn_right two_stage_boost\n"
     "#   half_boost assault_armor\n"
-    "# Inputs: A-Z, 0-9, F2-F10, F12, Num0-Num9, Space, Enter, Escape, Tab, Backspace, Shift, Ctrl,\n"
+    "# Inputs: A-Z, 0-9, F3-F10, F12, Num0-Num9, Space, Enter, Escape, Tab, Backspace, Shift, Ctrl,\n"
     "#   Alt, Up, Down, Left, Right, Home, End, PageUp, PageDown, Insert, Delete, CapsLock, Mouse1\n"
     "#   (left), Mouse2 (right), Mouse3 (middle), Mouse4, Mouse5, WheelUp, WheelDown\n"
     "# Mouse buttons and the wheel count while the game window has the mouse (click into it). In\n"

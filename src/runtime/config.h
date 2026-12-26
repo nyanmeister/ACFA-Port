@@ -25,6 +25,7 @@ struct Config {
   std::string grade = "off";        // off | horizon | ember | clarity (--grade)
   int grade_strength = 100;         // percent of the grade's full effect (--grade-strength)
   std::atomic<bool> pad_background{true};  // controllers drive the game while another window has the focus ([gamepad] background)
+  std::atomic<bool> settings_combo{true};  // START + SELECT opens or closes PC SETTINGS
   std::vector<std::string> pad_ignore;     // controllers not read: lower-case parts of their names ([gamepad] ignore); set at startup
   bool skip_intro = true;           // the boot notices, logos and movies are passed without the player ([game] skip_intro, --intro)
   std::atomic<double> fps{60};      // game frame rate target (--fps N | display: 0 = the display's refresh | uncapped: -1); PC SETTINGS changes it

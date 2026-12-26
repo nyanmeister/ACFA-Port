@@ -48,6 +48,10 @@ bool is_open();  // any thread
 // From the SYSTEM menu (the game's install task started): opens the screen; when it closes, the
 // game's install question behind it is answered with CANCEL (a Circle press).
 void open_from_menu();
+// F2 or the controller shortcut. The window thread handles requests in tick().
+void request_settings();
+bool shortcut_allowed();
+void request_pad_back();  // START alone, once the combo window expires
 // A new install's first start (the game asks on its own whether to install to the HDD): the
 // question is answered with CANCEL behind a black page, without opening the screen.
 void decline_install();
@@ -61,9 +65,8 @@ void on_wheel(int delta);
 // Window thread, every pass of the main loop: controller navigation while open.
 void tick();
 
-// What the game's controller reads (pad module): Normal; Idle (the screen holds the controller);
-// Cancel (idle plus a Circle press answering the install question after the screen closed).
-enum class PadMode { Normal, Idle, Cancel };
+// Start pauses a mission. Cancel answers the install question or dismisses PAUSE.
+enum class PadMode { Normal, Idle, Start, Cancel };
 PadMode pad_mode();
 // Controller buttons (XInput wButtons) still held from the screen: kept from the game until released.
 u16 pad_suppressed(u32 port, u16 buttons);

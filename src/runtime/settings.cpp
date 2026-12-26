@@ -143,6 +143,12 @@ void set_pad_background(bool on) {
   LOG_I("settings", "controllers in the background %s", on ? "on" : "off");
 }
 
+void set_settings_combo(bool on) {
+  cfg().settings_combo = on;
+  std::lock_guard lk(g_mu);
+  update_file([&](acfa::Ini& ini) { ini.set("gamepad", "settings_combo", on ? "on" : "off"); });
+}
+
 void set_fps(double fps) {
   cfg().fps = fps;
   {

@@ -283,6 +283,10 @@ void on_focus(bool focused) {
 }
 
 void on_key(const SDL_KeyboardEvent& e, bool dialog, bool overlay) {
+  if (e.scancode == SDL_SCANCODE_F2) {
+    if (e.down && !e.repeat && !dialog && !input_isolated()) ui::request_settings();
+    return;
+  }
   const u32 vk = virtual_key(e.scancode, e.key);
   if (!e.down) {
     if (!vk) return;

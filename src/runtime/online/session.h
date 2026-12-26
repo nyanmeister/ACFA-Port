@@ -8,6 +8,8 @@ namespace rt::online {
 void start_session(const acfa::settings::Online& s);
 bool set_online(bool on, std::string* error = nullptr);
 bool active();
+// In a room with other players: the game cannot be paused there.
+bool in_room();
 Endpoint& endpoint();
 std::string session_status();  // for ONLINE NOW, including a startup error or local addresses
 
