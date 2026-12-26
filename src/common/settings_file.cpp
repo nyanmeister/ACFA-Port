@@ -73,6 +73,23 @@ const char* const kGame =
     "# opening and title movies pass by themselves, up to the title screen (false: as on the console)\n"
     "skip_intro = true\n";
 
+const char* const kOnline =
+    "[online]\n"
+    "# Online play with other copies of this port: PARTNERSHIP (two-player missions) and the ONLINE\n"
+    "# menu, without the PlayStation Network. There is no server: whoever creates a room hosts it, and\n"
+    "# a search asks the players listed under peers (and, with lan, the local network). Every player\n"
+    "# must be able to reach every other on the UDP port, as on a LAN or a VPN.\n"
+    "enabled = false\n"
+    "# Your name for the other players (letters and digits of it must differ from theirs)\n"
+    "name =\n"
+    "# The other players: addresses or names, separated by commas, each with :port if not the one below\n"
+    "peers =\n"
+    "# Search the local network as well, and answer players on private addresses not listed above\n"
+    "lan = true\n"
+    "# UDP port, and the local address to use (empty: all)\n"
+    "port = 3658\n"
+    "bind =\n";
+
 const char* const kGamepadHead =
     "[gamepad]\n"
     "# Controller bindings: <control> = <input>[, <input>...], with the controls of [keyboard].\n"
@@ -257,7 +274,7 @@ Ini load_or_create(const std::filesystem::path& file, std::vector<std::string>* 
       }
     }
     Ini fresh = Ini::parse(std::string(kHead) + "\n" + kDisplay + "\n" + kMouse + "\n" + kKeyboardHead + keyboard + "\n" + kMenuHead +
-                           kMenuDefaults + "\n" + kGamepadHead + kGamepadDefaults + "\n" + kGame);
+                           kMenuDefaults + "\n" + kGamepadHead + kGamepadDefaults + "\n" + kGame + "\n" + kOnline);
     for (const auto& [k, v] : mouse) fresh.set("mouse", k, v);
     if (old_layout) {
       if (auto v = ini.get("", "fps")) fresh.set("display", "fps", *v);
@@ -348,6 +365,7 @@ Ini load_or_create(const std::filesystem::path& file, std::vector<std::string>* 
     if (!ini.has_section("menu")) append(std::string(kMenuHead) + kMenuDefaults);
     if (!ini.has_section("gamepad")) append(std::string(kGamepadHead) + kGamepadDefaults);
     if (!ini.has_section("game")) append(kGame);
+    if (!ini.has_section("online")) append(kOnline);
     // Keys added to [game] since the file was written, with their defaults.
     for (const auto& [k, v] : Ini::parse(kGame).entries("game")) {
       if (ini.get("game", k)) continue;
@@ -440,6 +458,22 @@ Game read_game(const Ini& ini) {
   g.arena_ai_fixes = truthy(ini.get_or("game", "arena_ai_fixes", g.arena_ai_fixes ? "true" : "false"));
   g.skip_intro = truthy(ini.get_or("game", "skip_intro", g.skip_intro ? "true" : "false"));
   return g;
+}
+
+Online read_online(const Ini& ini) {
+  Online o;
+  o.enabled = truthy(ini.get_or("online", "enabled", "false"));
+  o.name = ini.get_or("online", "name", "");
+  if (int p = std::atoi(ini.get_or("online", "port", "3658").c_str()); p > 0 && p < 65536) o.port = p;
+  o.bind = ini.get_or("online", "bind", "");
+  o.lan = truthy(ini.get_or("online", "lan", "true"));
+  std::istringstream items(ini.get_or("online", "peers", ""));
+  for (std::string item; std::getline(items, item, ',');) {
+    while (!item.empty() && std::isspace(static_cast<unsigned char>(item.front()))) item.erase(item.begin());
+    while (!item.empty() && std::isspace(static_cast<unsigned char>(item.back()))) item.pop_back();
+    if (!item.empty()) o.peers.push_back(item);
+  }
+  return o;
 }
 
 void write_game(Ini& ini, const Game& g) {

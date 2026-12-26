@@ -2,10 +2,10 @@
 // interface: the connection state is permanently "disconnected", the network start dialog
 // finishes immediately with "not connected", and update checks report an error rather than a
 // fabricated "no update available".
-#include <cstdlib>
 #include <cstring>
 
 #include "runtime/hle.h"
+#include "runtime/online/session.h"
 #include "runtime/sysutil.h"
 
 namespace rt {
@@ -26,14 +26,9 @@ constexpr s32 CELL_GAMEUPDATE_ERROR_ALREADY_INITIALIZED = s32(0x8002cc02);
 constexpr s32 CELL_GAMEUPDATE_ERROR_INVALID_ADDR = s32(0x8002cc03);
 
 constexpr u64 kNetStartLoaded = 0x0801, kNetStartFinished = 0x0802, kNetStartUnloaded = 0x0803;
-constexpr s32 kGameUpdateStatusError = 3, kGameUpdateStatusFinished = 5;
+constexpr s32 kGameUpdateStatusNoUpdate = 0, kGameUpdateStatusError = 3, kGameUpdateStatusFinished = 5;
 constexpr int kHandlerMax = 3;
-
-// PROBE (branch netplay, not for release): see sceNp.cpp.
-bool probe() {
-  static const bool on = std::getenv("ACFA_ONLINE_PROBE") != nullptr;
-  return on;
-}
+constexpr s32 kStateIpObtained = 3;
 
 std::mutex g_mu;
 bool g_init = false, g_update_init = false;
@@ -60,7 +55,7 @@ s32 cellNetCtlGetState(Ptr<bes32> state) {
   std::lock_guard lk(g_mu);
   if (!g_init) return CELL_NET_CTL_ERROR_NOT_INITIALIZED;
   if (!state) return CELL_NET_CTL_ERROR_INVALID_ADDR;
-  *state = probe() ? 3 : 0;  // CELL_NET_CTL_STATE_IPObtained / Disconnected
+  *state = online::active() ? kStateIpObtained : 0;  // 0: Disconnected
   return CELL_OK;
 }
 s32 cellNetCtlAddHandler(u32 func, u32 arg, Ptr<bes32> hid) {
@@ -71,7 +66,12 @@ s32 cellNetCtlAddHandler(u32 func, u32 arg, Ptr<bes32> hid) {
     if (g_handlers[i].func) continue;
     g_handlers[i] = {func, arg};
     *hid = i;
-    return CELL_OK;  // never invoked: the state never changes while offline
+    // Offline the state never changes and the handler is never called. Online the network is up
+    // from the start: the handler hears it once (prev state, new state, event, error, arg). The
+    // game takes "network up" from this call alone, not from cellNetCtlGetState.
+    if (online::active())
+      sysutil::post_callback([func, arg](ppu::Context& ctx) { hle::call_guest(ctx, func, {0, u64(kStateIpObtained), 3, 0, arg}); });
+    return CELL_OK;
   }
   return CELL_NET_CTL_ERROR_HANDLER_MAX;
 }
@@ -89,17 +89,21 @@ s32 cellNetCtlGetInfo(s32 code, Ptr<be32> info) {
   }
   if (!info) return CELL_NET_CTL_ERROR_INVALID_ADDR;
   if (code < 1 || code > 26) return CELL_NET_CTL_ERROR_INVALID_CODE;
-  if (probe()) {
-    LOG_I("netctl", "PROBE cellNetCtlGetInfo(code %d)", code);
-    std::memset(ppu::mem() + info.addr, 0, 16);
+  if (online::active()) {
+    // The game lists its adapters with the MAC address (2), the host name (14), the IP address
+    // (16) and the netmask (17); the rest is answered for completeness. Texts are 16 bytes at most.
+    auto text = [&](const std::string& s) { write_cstr(info.addr, s, 16); };
+    const online::Addr me = online::endpoint().local();
+    std::memset(ppu::mem() + info.addr, 0, 4);
     switch (code) {
-      case 3: *info = 1500; break;
-      case 4: *info = 1; break;
-      case 16: std::memcpy(ppu::mem() + info.addr, "10.0.0.2", 9); break;
-      case 17: std::memcpy(ppu::mem() + info.addr, "255.255.255.0", 14); break;
-      case 18: case 19: std::memcpy(ppu::mem() + info.addr, "10.0.0.1", 9); break;
-      case 26: *info = 2; break;
-      default: break;
+      case 2: std::memset(ppu::mem() + info.addr, 0, 8), ppu::mem()[info.addr] = 2; break;  // a locally administered address
+      case 3: *info = 1500; break;  // MTU
+      case 4: *info = 1; break;     // link: connected
+      case 14: text(""); break;
+      case 16: text(online::to_string(online::Addr{me.ip, 0}).substr(0, online::to_string(online::Addr{me.ip, 0}).find(':'))); break;
+      case 17: text("255.255.255.0"); break;
+      case 26: *info = 2; break;    // NAT type 2
+      default: break;               // numbers 0, texts empty
     }
     return CELL_OK;
   }
@@ -139,7 +143,7 @@ s32 cellNetCtlNetStartDialogUnloadAsync(Ptr<NetStartDialogResult> result) {
   }
   if (!result) return CELL_NET_CTL_ERROR_INVALID_ADDR;
   if (u32(result->size) != 8) return CELL_NET_CTL_ERROR_INVALID_SIZE;
-  result->result = probe() ? 0 : CELL_NET_CTL_ERROR_NET_NOT_CONNECTED;
+  result->result = online::active() ? CELL_OK : CELL_NET_CTL_ERROR_NET_NOT_CONNECTED;
   sysutil::post_event(kNetStartUnloaded, 0);
   return CELL_OK;
 }
@@ -157,8 +161,10 @@ s32 cellGameUpdateCheckStartAsync(u32 param, u32 cb, u32 userdata) {
     if (!g_update_init) return CELL_GAMEUPDATE_ERROR_NOT_INITIALIZED;
   }
   if (!param || !cb) return CELL_GAMEUPDATE_ERROR_INVALID_ADDR;
-  if (probe()) {
-    sysutil::post_callback([cb, userdata](ppu::Context& ctx) { hle::call_guest(ctx, cb, {u64(0) /* NO_UPDATE */, u64(CELL_OK), userdata}); });
+  if (online::active()) {
+    // No update is pending: what online play needs (the regulation of update 01.35) is installed
+    // with the game, and players with different regulations are kept apart by the game itself.
+    sysutil::post_callback([cb, userdata](ppu::Context& ctx) { hle::call_guest(ctx, cb, {u64(kGameUpdateStatusNoUpdate), u64(CELL_OK), userdata}); });
     return CELL_OK;
   }
   LOG_W("netctl", "game update check: no network available; reporting an error to the game");

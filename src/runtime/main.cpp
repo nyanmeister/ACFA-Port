@@ -29,6 +29,7 @@
 #include "runtime/gpu/submit.h"
 #include "runtime/gpu/window.h"
 #include "runtime/rsx/rsx.h"
+#include "runtime/online/session.h"
 #include "runtime/settings.h"
 #include "runtime/sysutil.h"
 #include "runtime/hle.h"
@@ -260,6 +261,7 @@ int main(int argc, char** argv) {
   log_set_level(level == "trace" ? Level::Trace : level == "debug" ? Level::Debug : Level::Info);
   LOG_I("main", "ARMORED CORE for Answer PC port %s", ACFA_VERSION);
   LOG_I("main", "run dir %s", c.run_dir.c_str());
+  if (!c.warm_shaders) online::start_session(settings::online());
   if (c.affinity) {  // --affinity MASK (hex): fewer logical CPUs, to estimate smaller machines
 #ifdef _WIN32
     bool applied = SetProcessAffinityMask(GetCurrentProcess(), DWORD_PTR(c.affinity));

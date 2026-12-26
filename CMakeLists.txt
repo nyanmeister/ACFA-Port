@@ -121,6 +121,7 @@ if(ACFA_GEN_SRC)
     ${CMAKE_SOURCE_DIR}/src/runtime/audio/*.cpp
     ${CMAKE_SOURCE_DIR}/src/runtime/media/*.cpp
     ${CMAKE_SOURCE_DIR}/src/runtime/game/*.cpp
+    ${CMAKE_SOURCE_DIR}/src/runtime/online/*.cpp
     ${CMAKE_SOURCE_DIR}/src/runtime/spu/*.cpp
     ${CMAKE_SOURCE_DIR}/src/runtime/ui/*.cpp)
   # Recompiled SPU code (game-derived, from local/gen/spu; never distributed).

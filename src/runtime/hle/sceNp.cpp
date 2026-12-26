@@ -1,11 +1,14 @@
-// HLE: sceNp (PlayStation Network). The port is offline with no PSN account: the library
+// HLE: sceNp (PlayStation Network). There is no PSN account. With online play off the library
 // initializes and its local objects (callbacks, handlers, contexts) work, the manager status is
-// permanently OFFLINE, and every operation that needs the network fails with the error the
-// library reports when the user is not signed in.
-#include <cstdlib>
+// OFFLINE, and every operation that needs the network fails with the error the library reports
+// when the user is not signed in. With online play on (online/session.h) the player is reported
+// as signed in, under the name from the settings.
+#include <algorithm>
+#include <chrono>
 #include <cstring>
 
 #include "runtime/hle.h"
+#include "runtime/online/session.h"
 
 namespace rt {
 namespace {
@@ -38,7 +41,7 @@ constexpr s32 SCE_NP_SIGNALING_ERROR_CTX_NOT_FOUND = s32(0x8002a805);
 constexpr s32 SCE_NP_SIGNALING_ERROR_CONN_NOT_FOUND = s32(0x8002a80e);
 constexpr s32 SCE_NP_SIGNALING_ERROR_CTX_MAX = s32(0x8002a812);
 constexpr s32 SCE_NP_SIGNALING_ERROR_INVALID_ARGUMENT = s32(0x8002a815);
-constexpr s32 SCE_NP_MANAGER_STATUS_OFFLINE = -1;
+constexpr s32 SCE_NP_MANAGER_STATUS_OFFLINE = -1, SCE_NP_MANAGER_STATUS_ONLINE = 3;
 constexpr u32 kMinPoolSize = 128 * 1024;
 
 std::mutex g_mu;
@@ -61,12 +64,6 @@ s32 offline(const char* fn, s32 err) {
     }
   }
   return err;
-}
-// PROBE (branch netplay, not for release): ACFA_ONLINE_PROBE=1 reports a signed-in user so the
-// online menus open and their calls can be traced. Nothing behind it works yet.
-bool probe() {
-  static const bool on = std::getenv("ACFA_ONLINE_PROBE") != nullptr;
-  return on;
 }
 bool np_init() {
   std::lock_guard lk(g_mu);
@@ -96,7 +93,7 @@ s32 sceNpTerm() {
 s32 sceNpManagerGetStatus(Ptr<bes32> status) {
   if (!np_init()) return SCE_NP_ERROR_NOT_INITIALIZED;
   if (!status) return SCE_NP_ERROR_INVALID_ARGUMENT;
-  *status = probe() ? 3 /* ONLINE */ : SCE_NP_MANAGER_STATUS_OFFLINE;
+  *status = online::active() ? SCE_NP_MANAGER_STATUS_ONLINE : SCE_NP_MANAGER_STATUS_OFFLINE;
   return CELL_OK;
 }
 s32 sceNpManagerRegisterCallback(u32 cb, u32 arg) {
@@ -116,18 +113,23 @@ s32 sceNpManagerUnregisterCallback() {
 s32 manager_query(const char* fn, u32 out, u32 out2 = 1) {
   if (!np_init()) return SCE_NP_ERROR_NOT_INITIALIZED;
   if (!out || !out2) return SCE_NP_ERROR_INVALID_ARGUMENT;
-  if (probe()) {
+  if (online::active()) {
+    // The game asks for all three before it creates its matching and signaling contexts, and
+    // goes on only when each succeeds (an empty avatar address included).
     const std::string f = fn;
-    if (f == "sceNpManagerGetNpId") {
+    const online::Settings& me = online::identity();
+    if (f == "sceNpManagerGetNpId") {  // SceNpId: the id's text (16) + terminator and padding, 36 in all
       std::memset(ppu::mem() + out, 0, 36);
-      std::memcpy(ppu::mem() + out, "ProbePilot", 10);
-    } else if (f == "sceNpManagerGetOnlineName") {
+      std::memcpy(ppu::mem() + out, me.id.data(), std::min<size_t>(me.id.size(), 16));
+    } else if (f == "sceNpManagerGetOnlineName") {  // text (48) + terminator and padding, 52 in all
       std::memset(ppu::mem() + out, 0, 52);
-      std::memcpy(ppu::mem() + out, "ProbePilot", 10);
-    } else if (f == "sceNpManagerGetAvatarUrl") {
+      std::memcpy(ppu::mem() + out, me.name.data(), std::min<size_t>(me.name.size(), 48));
+    } else if (f == "sceNpManagerGetAvatarUrl") {  // text (127) + terminator
       std::memset(ppu::mem() + out, 0, 128);
-    } else {
-      std::memset(ppu::mem() + out, 0, 8);
+    } else {  // network time: a CellRtcTick, microseconds since 0001-01-01
+      const u64 kUnixEpoch = 62135596800000000ull;
+      u64 us = u64(std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::system_clock::now().time_since_epoch()).count());
+      ppu::w64(out, kUnixEpoch + us);
     }
     return CELL_OK;
   }

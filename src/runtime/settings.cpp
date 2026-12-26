@@ -21,6 +21,7 @@ std::atomic<bool> g_grade_changed{true};
 std::string g_file;
 acfa::settings::Display g_display;
 acfa::settings::Game g_game;
+acfa::settings::Online g_online;
 Mode g_last_full = Mode::Borderless;  // what F11 / Alt+Enter switch to from a window
 
 // Re-reads the file (it may have been edited since), changes the given values and saves it.
@@ -45,6 +46,7 @@ void init(const std::string& file, std::vector<std::string>* notes) {
   g_display = acfa::settings::read_display(ini);
   if (g_display.mode != Mode::Windowed) g_last_full = g_display.mode;
   g_game = acfa::settings::read_game(ini);
+  g_online = acfa::settings::read_online(ini);
   bindings::load(ini);
   LOG_I("settings", "ORDER MATCH AI fixes %s; skip intro %s", g_game.arena_ai_fixes ? "on" : "off (scripts as on the console)",
         g_game.skip_intro ? "on" : "off");
@@ -61,6 +63,11 @@ const std::string& file() { return g_file; }
 acfa::settings::Display display() {
   std::lock_guard lk(g_mu);
   return g_display;
+}
+
+acfa::settings::Online online() {
+  std::lock_guard lk(g_mu);
+  return g_online;
 }
 
 acfa::settings::Game game() {

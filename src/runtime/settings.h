@@ -42,6 +42,7 @@ void save_bindings();
 // its scripts).
 acfa::settings::Game game();
 void set_game(const acfa::settings::Game& g);
+acfa::settings::Online online();  // [online], as read at startup
 // [gamepad] background: controllers drive the game while another window has the focus.
 void set_pad_background(bool on);
 

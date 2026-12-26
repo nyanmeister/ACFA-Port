@@ -76,4 +76,15 @@ struct Game {
 Game read_game(const Ini& ini);
 void write_game(Ini& ini, const Game& g);
 
+// [online]: play with other copies of this port (runtime online/online.h). Off unless enabled.
+struct Online {
+  bool enabled = false;
+  std::string name;  // shown to other players; its letters and digits are the player's id
+  int port = 3658;   // local UDP port, and the default port of the peers
+  std::string bind;  // local address ("" = every interface)
+  std::vector<std::string> peers;  // the other players' addresses
+  bool lan = true;   // search the local network too
+};
+Online read_online(const Ini& ini);
+
 }  // namespace acfa::settings
