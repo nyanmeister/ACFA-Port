@@ -12,6 +12,8 @@
 #include <algorithm>
 #include <chrono>
 #include <cstdlib>
+#include <string>
+#include <vector>
 #include <cstring>
 #include <mutex>
 
@@ -351,6 +353,28 @@ void install_fault_handler() {
 
 // ---------------------------------------------------------------------------------------------
 // Hooks called from generated code.
+namespace {
+// Diagnostic: ACFA_TRACE_HLE=sceNp,sys_net,cellNetCtl,... logs every call of the imported functions
+// whose names start with one of the listed prefixes, with their first six arguments and result
+// (how the game drives a library is read off a run: what it calls on a menu action, in what order).
+bool env_traced(const std::string& name) {
+  static const std::vector<std::string> prefixes = [] {
+    std::vector<std::string> v;
+    const char* e = std::getenv("ACFA_TRACE_HLE");
+    for (std::string list = e ? e : "", item; !list.empty();) {
+      size_t comma = list.find(',');
+      item = list.substr(0, comma);
+      list = comma == std::string::npos ? "" : list.substr(comma + 1);
+      if (!item.empty()) v.push_back(item);
+    }
+    return v;
+  }();
+  for (const std::string& p : prefixes)
+    if (name.compare(0, p.size(), p) == 0) return true;
+  return false;
+}
+}  // namespace
+
 namespace ppu {
 
 using namespace rt;
@@ -394,15 +418,16 @@ void icall(Ctx& ctx, u32 target) {
       dump_ctx(ctx, s);
       fatal(s);
     }
-    if (hle::g_trace)
-      LOG_I("hle", "%s(0x%llx, 0x%llx, 0x%llx, 0x%llx, 0x%llx) lr=0x%08llx", imp->name.c_str(), (unsigned long long)ctx.r[3],
+    const bool trace = hle::g_trace || env_traced(imp->name);
+    if (trace)
+      LOG_I("hle", "%s(0x%llx, 0x%llx, 0x%llx, 0x%llx, 0x%llx, 0x%llx) lr=0x%08llx in %s", imp->name.c_str(), (unsigned long long)ctx.r[3],
             (unsigned long long)ctx.r[4], (unsigned long long)ctx.r[5], (unsigned long long)ctx.r[6], (unsigned long long)ctx.r[7],
-            (unsigned long long)ctx.lr);
+            (unsigned long long)ctx.r[8], (unsigned long long)ctx.lr, thread_desc().c_str());
     {
       CallScope scope(imp->name.c_str(), ctx);
       imp->fn(ctx);
     }
-    if (hle::g_trace) LOG_I("hle", "  %s -> 0x%llx", imp->name.c_str(), (unsigned long long)ctx.r[3]);
+    if (trace) LOG_I("hle", "  %s -> 0x%llx", imp->name.c_str(), (unsigned long long)ctx.r[3]);
     return;
   }
   std::string s = acfa::strprintf("call to unknown guest address 0x%08x from 0x%08x (lr 0x%08llx) in %s\n", target, ctx.cia,
