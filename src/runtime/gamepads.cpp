@@ -249,6 +249,7 @@ void start_watcher() {
 
 // ---- the slots ----
 struct Entry {
+  u32 id = 0;
   XINPUT_STATE st{};
   int xindex = -1;      // XInput user index, -1 for a PlayStation controller
   bool active = false;  // its state changed since it was found: someone uses it
@@ -274,6 +275,7 @@ void refresh() {
     if (!g_x_on[i] && now < g_x_retry[i]) continue;
     Entry e;
     e.xindex = int(i);
+    e.id = i + 1;
     bool was = g_x_on[i];
     g_x_on[i] = g_xget(i, &e.st) == ERROR_SUCCESS;
     if (g_x_on[i]) {
@@ -297,6 +299,7 @@ void refresh() {
     std::lock_guard dl(d->mu);
     if (!d->have) continue;
     Entry e;
+    e.id = u32(4 + d->order);
     e.st.dwPacketNumber = d->packet;
     e.st.Gamepad = d->pad;
     e.active = d->packet >= 2;  // the first report counts 1
@@ -363,6 +366,26 @@ bool parse_report(Model model, bool bluetooth, const u8* r, size_t n, XINPUT_GAM
   out->sThumbRY = y(ry);
   return true;
 }
+
+std::vector<Controller> controllers() {
+  load_xinput();
+  start_watcher();
+  std::lock_guard lk(g_mu);
+  refresh();
+  std::vector<Controller> result;
+  for (const Entry& e : g_snap) {
+    std::string name = e.name;
+    if (e.xindex >= 0) name += " " + std::to_string(e.xindex + 1);
+    result.push_back({e.id, name, {}, true, false, false});
+  }
+  return result;
+}
+
+bool begin_setup(u32) { return false; }
+bool raw_state(RawState&) { return false; }
+void end_setup() {}
+bool apply_mapping(u32, const std::string&) { return false; }
+bool forget_mapping(u32) { return false; }
 
 bool get(int slot, XINPUT_STATE* out) {
   load_xinput();

@@ -7,6 +7,7 @@
 #include <SDL3/SDL.h>
 
 #include <algorithm>
+#include <cctype>
 #include <chrono>
 #include <cstring>
 #include <map>
@@ -18,6 +19,7 @@
 #include "runtime/config.h"
 #include "runtime/input.h"
 #include "runtime/log.h"
+#include "runtime/settings.h"
 
 namespace rt::pads {
 namespace {
@@ -42,6 +44,39 @@ std::vector<u32> g_snap_extra;
 std::vector<const Pad*> g_snap_pads;
 Clock::time_point g_snap_at;
 std::string g_in_use;  // the controllers in use, as last logged
+SDL_Joystick* g_raw = nullptr;
+std::map<std::string, std::string> g_mappings;
+
+std::string guid_for(SDL_JoystickID id) {
+  char guid[33];
+  SDL_GUIDToString(SDL_GetJoystickGUIDForID(id), guid, sizeof guid);
+  return guid;
+}
+
+bool add_mapping(const std::string& guid, const std::string& mapping) {
+  // SDL accepts even an empty binding list. Check the envelope and leave the bindings to SDL.
+  size_t name_end = mapping.find(',', 33);
+  if (guid.size() != 32 || guid.find_first_not_of("0123456789abcdef") != std::string::npos ||
+      guid.find_first_not_of('0') == std::string::npos || name_end == std::string::npos || name_end == 33 ||
+      mapping[32] != ',' || SDL_strncasecmp(mapping.c_str(), guid.c_str(), 32) ||
+      mapping.find(':', name_end + 1) == std::string::npos || mapping.find('\0') != std::string::npos) {
+    LOG_W("pad", "ignoring invalid [gamepad] mapping.%s", guid.c_str());
+    return false;
+  }
+  if (SDL_AddGamepadMapping(mapping.c_str()) < 0) {
+    LOG_W("pad", "ignoring [gamepad] mapping.%s: %s", guid.c_str(), SDL_GetError());
+    return false;
+  }
+  return true;
+}
+
+bool ignored(const char* device) {
+  const auto& parts = cfg().pad_ignore;
+  if (!device || parts.empty()) return false;
+  std::string name = device;
+  for (char& ch : name) ch = char(std::tolower(static_cast<unsigned char>(ch)));
+  return std::any_of(parts.begin(), parts.end(), [&](const auto& p) { return name.find(p) != std::string::npos; });
+}
 
 // SDL's axes as XInput's: X right, Y up, -32768 to 32767; triggers 0 to 255.
 SHORT axis_x(Sint16 v) { return SHORT(v); }
@@ -104,10 +139,26 @@ u32 read_extra(SDL_Gamepad* g) {
   return x;
 }
 
+// Restore the built-ins and replay the setups we want to keep. SDL's database is global.
+bool reload(const std::string& except = {}) {
+  if (!SDL_ReloadGamepadMappings()) return false;
+  bool ok = true;
+  for (const auto& [guid, mapping] : g_mappings)
+    if (guid != except && !add_mapping(guid, mapping)) ok = false;
+  return ok;
+}
+
 // Opens new controllers and closes gone ones.
 void update_list() {
+  static bool loaded = false;  // protected by g_mu, after SDL initialization
+  if (!loaded) {
+    for (const auto& [guid, mapping] : settings::take_pad_mappings())
+      if (add_mapping(guid, mapping)) g_mappings[guid] = mapping;
+    loaded = true;
+  }
   int n = 0;
   SDL_JoystickID* ids = SDL_GetGamepads(&n);
+  if (!ids) return;
   std::vector<SDL_JoystickID> now(ids, ids + n);
   SDL_free(ids);
   std::erase_if(g_ignored, [&](SDL_JoystickID id) { return std::find(now.begin(), now.end(), id) == now.end(); });
@@ -122,24 +173,33 @@ void update_list() {
   }
   for (SDL_JoystickID id : now) {
     if (g_pads.count(id) || g_ignored.count(id)) continue;
-    if (const char* n = SDL_GetGamepadNameForID(id)) {  // [gamepad] ignore
-      std::string name = n;
-      for (char& ch : name) ch = char(std::tolower(static_cast<unsigned char>(ch)));
-      const auto& parts = cfg().pad_ignore;
-      if (std::any_of(parts.begin(), parts.end(), [&](const std::string& p) { return name.find(p) != std::string::npos; })) {
-        g_ignored.insert(id);
-        LOG_I("pad", "%s left alone ([gamepad] ignore)", n);
-        continue;
-      }
+    const char* name = SDL_GetGamepadNameForID(id);
+    if (ignored(name) || ignored(SDL_GetJoystickNameForID(id))) {
+      g_ignored.insert(id);
+      LOG_I("pad", "%s left alone ([gamepad] ignore)", name ? name : "controller");
+      continue;
     }
     SDL_Gamepad* g = SDL_OpenGamepad(id);
     if (!g) {
       LOG_W("pad", "controller %u could not be opened: %s", unsigned(id), SDL_GetError());
       continue;
     }
+    // SDL can accept a line but recognize no bindings when it opens the device.
+    auto guid = guid_for(id);
+    if (g_mappings.contains(guid)) {
+      int count = 0;
+      SDL_free(SDL_GetGamepadBindings(g, &count));
+      if (!count) {
+        LOG_W("pad", "ignoring [gamepad] mapping.%s: no usable controls", guid.c_str());
+        SDL_CloseGamepad(g);
+        g_mappings.erase(guid);
+        reload();
+        continue;  // the next refresh sees the default, if any
+      }
+    }
     Pad& p = g_pads[id];
     p.gamepad = g;
-    const char* name = SDL_GetGamepadName(g);
+    name = SDL_GetGamepadName(g);
     p.name = name ? name : "controller";
     p.first = p.last = read(g);
     p.extra_first = p.extra_last = read_extra(g);
@@ -179,7 +239,89 @@ void refresh() {
   }
 }
 
+bool change_mapping(u32 id, const std::string& mapping) {
+  std::lock_guard lk(g_mu);
+  std::string guid = guid_for(id);
+  if (guid.find_first_not_of('0') == std::string::npos) return false;
+  bool forget = mapping.empty();
+  if (forget && !g_mappings.contains(guid)) return false;
+  // Snapshots point into g_pads. Rebuild them under the same lock before any reader runs.
+  auto reopen = [&] {
+    std::erase_if(g_pads, [&](const auto& item) {
+      if (guid_for(item.first) != guid) return false;
+      SDL_CloseGamepad(item.second.gamepad);
+      return true;
+    });
+    std::erase_if(g_ignored, [&](auto other) { return guid_for(other) == guid; });
+    g_snap_at = {};
+    refresh();
+  };
+  bool ok = forget ? reload(guid) : add_mapping(guid, mapping);
+  if (ok) {
+    reopen();
+    ok = (forget || g_pads.contains(id)) && settings::save_pad_mapping(guid, mapping);
+  }
+  if (!ok) {
+    if (!reload()) LOG_W("pad", "could not restore mappings: %s", SDL_GetError());
+    reopen();
+    return false;
+  }
+  if (forget) g_mappings.erase(guid);
+  else g_mappings[guid] = mapping;
+  return true;
+}
+
 }  // namespace
+
+std::vector<Controller> controllers() {
+  std::lock_guard lk(g_mu);
+  std::vector<Controller> result;
+  refresh();
+  int count = 0;
+  auto* ids = SDL_GetJoysticks(&count);
+  for (int i = 0; i < count; ++i) {
+    auto id = ids[i];
+    auto guid = guid_for(id);
+    const char* name = SDL_GetJoystickNameForID(id);
+    result.push_back({id, name ? name : "Controller", guid, g_pads.contains(id),
+                      g_ignored.contains(id) || ignored(name), g_mappings.contains(guid)});
+  }
+  SDL_free(ids);
+  return result;
+}
+
+bool begin_setup(u32 id) {
+  std::lock_guard lk(g_mu);
+  if (g_raw) SDL_CloseJoystick(g_raw);
+  g_raw = SDL_OpenJoystick(id);
+  return g_raw != nullptr;
+}
+
+void end_setup() {
+  std::lock_guard lk(g_mu);
+  if (g_raw) SDL_CloseJoystick(g_raw);
+  g_raw = nullptr;
+}
+
+bool raw_state(RawState& out) {
+  std::lock_guard lk(g_mu);
+  if (!g_raw || !SDL_JoystickConnected(g_raw)) return false;
+  int axes = SDL_GetNumJoystickAxes(g_raw), buttons = SDL_GetNumJoystickButtons(g_raw), hats = SDL_GetNumJoystickHats(g_raw);
+  if (axes < 0 || buttons < 0 || hats < 0) return false;
+  out.axes.resize(axes);
+  out.buttons.resize(buttons);
+  out.hats.resize(hats);
+  for (int i = 0; i < axes; ++i) out.axes[i] = SDL_GetJoystickAxis(g_raw, i);
+  for (int i = 0; i < buttons; ++i) out.buttons[i] = SDL_GetJoystickButton(g_raw, i);
+  for (int i = 0; i < hats; ++i) out.hats[i] = SDL_GetJoystickHat(g_raw, i);
+  return SDL_JoystickConnected(g_raw);
+}
+
+bool apply_mapping(u32 id, const std::string& mapping) {
+  return !mapping.empty() && change_mapping(id, mapping);
+}
+
+bool forget_mapping(u32 id) { return change_mapping(id, {}); }
 
 bool get(int slot, XINPUT_STATE* out) {
   std::lock_guard lk(g_mu);

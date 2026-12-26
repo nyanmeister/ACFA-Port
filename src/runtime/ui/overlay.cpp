@@ -47,7 +47,7 @@ using Clock = std::chrono::steady_clock;
 enum class Kind { Choice, Action, Slider, Binding, Buttons };
 enum Id { kFps, kMode, kMonitor, kWindow, kFsResolution, kFsRefresh, kRenderScale, kGrade, kGradeStrength,
           kMouseMode, kSensitivityX, kSensitivityY, kInvertX, kInvertY, kArenaFixes, kSkipIntro, kPadBackground, kBind, kButtons,
-          kOnlinePlay, kPlayerName, kPort, kLocalSearch, kPlayers, kOnlineStatus };
+          kOnlinePlay, kPlayerName, kPort, kLocalSearch, kPlayers, kOnlineStatus, kDevice, kSetup, kForget };
 constexpr const char* kGrades[] = {"off", "horizon", "ember", "clarity"};
 
 struct Row {
@@ -64,10 +64,11 @@ struct Row {
   std::string slots[2];                          // Binding: input names ("" = none)
 };
 
-const char* const kPages[] = {"DISPLAY", "KEYBOARD / MOUSE", "MENU KEYS", "GAME", "ONLINE"};
+const char* const kPages[] = {"DISPLAY", "KEYBOARD / MOUSE", "MENU KEYS", "GAME", "ONLINE", "CONTROLLERS"};
 constexpr int kPageCount = int(std::size(kPages));
 constexpr int kGamePage = 3;
 constexpr int kOnlinePage = 4;
+constexpr int kControllersPage = 5;
 
 // Action names of the pad controls under the game's SIMPLE layout (GAME_NOTES), and the control.
 struct ControlText {
@@ -154,7 +155,40 @@ u16 g_pad_held = 0;  // controller buttons held during the last poll (window thr
 // System dialogs wait for input from the window thread. Only the worker waits, and the window
 // thread takes the result in tick() before letting the page handle input again.
 using acfa::settings::Online;
-std::future<bool> g_online_edit;
+std::future<bool> g_edit;
+u32 g_forget_id = 0;
+
+struct ControllerView {
+  static constexpr int axes = 10, buttons = 32, hats = 4;
+  pads::RawState raw;
+  std::optional<pads::Setup> setup;
+  int bank = 0;
+  bool reading = false;
+  int banks() const {
+    return std::max({1, (int(raw.axes.size()) + axes - 1) / axes, (int(raw.buttons.size()) + buttons - 1) / buttons,
+                     (int(raw.hats.size()) + hats - 1) / hats});
+  }
+};
+ControllerView g_pad_view;
+std::vector<pads::Controller> g_devices;
+int g_selected = 0;
+Clock::time_point g_scan_at;
+
+void select_device(int index) {
+  pads::end_setup();
+  g_pad_view = {};
+  g_selected = index;
+  if (g_devices.empty()) return;
+  g_pad_view.reading = pads::begin_setup(g_devices[index].id) && pads::raw_state(g_pad_view.raw);
+}
+
+void leave_controllers() {
+  if (g_page != kControllersPage) return;
+  pads::end_setup();
+  g_devices.clear();
+  g_pad_view = {};
+  g_scan_at = {};
+}
 
 // A display mode, or an exclusive fullscreen resolution or refresh rate, chosen on the screen: shown
 // at once, applied once the choice has rested kDisplaySettle seconds, or when the screen closes.
@@ -364,6 +398,38 @@ std::vector<Row> build_rows(int page) {
     pb.help = "Controllers drive the game while another window has the focus";
     rows.push_back(pb);
 #endif
+  } else if (page == kControllersPage) {
+    auto* device = g_devices.empty() ? nullptr : &g_devices[g_selected];
+    Row& choice = rows.emplace_back();
+    choice.id = kDevice;
+    choice.label = "DEVICE";
+    choice.index = g_selected;
+    choice.enabled = device != nullptr;
+    for (const auto& d : g_devices) {
+      const char* state = d.ignored ? "LEFT ALONE (IGNORE)" : d.mapped ? "IN USE" : "NOT SET UP YET";
+      choice.options.push_back(d.name + "    /    " + state);
+    }
+    if (!device) choice.options = {"NO CONTROLLERS CONNECTED"};
+    choice.help = "Use Left and Right to choose a controller";
+    Row& setup = rows.emplace_back();
+    setup.kind = Kind::Action;
+    setup.id = kSetup;
+    setup.label = "SET UP THIS CONTROLLER";
+    setup.enabled = device && !device->ignored && g_pad_view.reading;
+#ifdef _WIN32
+    setup.help = setup.value_note = "Controller setup is available in the Linux build for now";
+#else
+    setup.help = setup.value_note = !device ? "Connect a controller to begin" :
+        device->ignored ? "Remove this device from [gamepad] ignore and restart" :
+        !g_pad_view.reading ? "Could not read this controller" : "Choose what each button and stick does";
+#endif
+    Row& forget = rows.emplace_back();
+    forget.kind = Kind::Action;
+    forget.id = kForget;
+    forget.label = "FORGET THIS SETUP";
+    forget.enabled = device && device->saved;
+    forget.value_note = forget.enabled ? "Restore the original controls" : "No saved setup";
+    forget.help = "Remove the saved setup for this controller model";
   } else if (page == kOnlinePage) {
     const Online o = settings::online();
     auto row = [&](Id id, const char* label, const char* help) -> Row& {
@@ -477,7 +543,7 @@ constexpr float kGradeRowR = 838;
 float arrow_right(Id id) { return grade_row(id) ? kGradeRowR - 30 : 1054; }
 float bar_right(Id id) { return arrow_right(id) - 31; }
 constexpr float kTabY = 34, kTabH = 30;
-constexpr float kTabX[kPageCount] = {406, 566, 814, 964, 1084}, kTabW[kPageCount] = {150, 238, 140, 110, 120};
+constexpr float kTabX[kPageCount] = {364, 474, 690, 828, 918, 1028}, kTabW[kPageCount] = {102, 208, 130, 82, 102, 176};
 constexpr float kButtonX[2] = {76, 287}, kButtonW = 199;
 
 struct Canvas {
@@ -571,6 +637,57 @@ void toast(const std::string& s) {
   g_toast_until = Clock::now() + std::chrono::seconds(3);
 }
 
+void scan_controllers() {
+  g_scan_at = Clock::now() + std::chrono::milliseconds(500);
+  auto devices = pads::controllers();
+  u32 id = g_devices.empty() ? 0 : g_devices[g_selected].id;
+  if (devices == g_devices && (devices.empty() || g_pad_view.reading || devices.front().guid.empty())) return;
+  g_devices = std::move(devices);
+  auto it = std::find_if(g_devices.begin(), g_devices.end(), [id](const auto& d) { return d.id == id; });
+  if (it == g_devices.end() || !g_pad_view.reading) {
+    if (g_pad_view.setup) toast("CONTROLLER DISCONNECTED. SETUP CANCELLED");
+    select_device(it == g_devices.end() ? 0 : int(it - g_devices.begin()));
+  } else {
+    g_selected = int(it - g_devices.begin());
+  }
+  rebuild();
+}
+
+void finish_setup(bool save) {
+  if (save) {
+    const auto& d = g_devices[g_selected];
+    auto mapping = g_pad_view.setup->mapping(d.guid, d.name);
+    if (mapping.empty()) {
+      toast("CHOOSE AT LEAST ONE CONTROL");
+      return;
+    }
+    if (!pads::apply_mapping(d.id, mapping)) {
+      toast("COULD NOT SAVE CONTROLLER SETUP");
+      return;
+    }
+    toast("CONTROLLER SETUP SAVED");
+  } else {
+    g_toast.clear();
+  }
+  g_pad_view.setup.reset();
+  g_scan_at = {};
+  g_slot = 0;
+}
+
+void controller_action(Id id) {
+  const auto& d = g_devices[g_selected];
+  if (id == kForget) {
+    g_forget_id = d.id;
+    g_edit = std::async(std::launch::async, [name = d.name] {
+      return sysdlg::confirm("Forget the setup for " + name + " and restore the original controls for this model?");
+    });
+  } else if (pads::raw_state(g_pad_view.raw)) {
+    g_toast.clear();
+    g_pad_view.setup.emplace(g_pad_view.raw);
+    g_slot = 0;
+  }
+}
+
 // The dialog keyboard supplies printable ASCII.
 std::optional<Online> edit_online(Id id, Online o) {
   if (id == kOnlinePlay) {
@@ -638,7 +755,7 @@ std::optional<Online> edit_online(Id id, Online o) {
 // Actions (window thread, g_mu held).
 // Keep the helper wait and address lookup off the window thread, just like the dialogs.
 void change_online(Online o, std::optional<Id> edit = {}) {
-  g_online_edit = std::async(std::launch::async, [o = std::move(o), edit]() mutable {
+  g_edit = std::async(std::launch::async, [o = std::move(o), edit]() mutable {
     if (edit) {
       auto result = edit_online(*edit, o);
       if (!result) return true;
@@ -662,6 +779,9 @@ void apply_choice(Row& r, int index) {
   index = std::clamp(index, 0, int(r.options.size()) - 1);
   if (index == r.index) return;
   switch (r.id) {
+    case kDevice:
+      select_device(index);
+      break;
     case kFps: {
       const auto& choices = acfa::settings::fps_choices();
       if (index < int(choices.size())) settings::set_fps(choices[size_t(index)].fps);
@@ -861,6 +981,7 @@ void open_locked() {
 
 void close_locked() {
   if (g_state != State::Open) return;
+  leave_controllers();
   apply_pending_display();  // a display choice not applied yet
   g_capturing = false;
   for (auto& s : g_suppress) s = g_pad_held;  // the closing press stays with the screen
@@ -875,14 +996,15 @@ void close_locked() {
 }
 
 void activate() {
-  if (g_online_edit.valid() || g_focus < 0 || g_focus >= int(g_rows.size())) return;
+  if (g_edit.valid() || g_focus < 0 || g_focus >= int(g_rows.size())) return;
   Row& r = g_rows[size_t(g_focus)];
   switch (r.kind) {
     case Kind::Choice:
       apply_choice(r, r.index + 1 < int(r.options.size()) ? r.index + 1 : 0);
       break;
     case Kind::Action:
-      if (r.enabled) {
+      if (r.enabled && g_page == kControllersPage) controller_action(r.id);
+      else if (r.enabled) {
         Online o = settings::online();
         o.enabled = online::active();
         change_online(o, r.id);
@@ -894,7 +1016,7 @@ void activate() {
       g_capturing = true;
       break;
     case Kind::Buttons:
-      if (g_slot == 0) defaults();
+      if (g_slot == 0 && g_page != kControllersPage) defaults();
       else close_locked();
       break;
   }
@@ -903,7 +1025,7 @@ void activate() {
 void move_focus(int d) {
   int n = int(g_rows.size());
   g_focus = std::clamp(g_focus + d, 0, n - 1);
-  if (g_rows[size_t(g_focus)].kind == Kind::Buttons) g_slot = std::clamp(g_slot, 0, 1);
+  if (g_rows[size_t(g_focus)].kind == Kind::Buttons) g_slot = g_page == kControllersPage ? 1 : std::clamp(g_slot, 0, 1);
   clamp_scroll();
 }
 
@@ -926,7 +1048,7 @@ void horizontal(int d) {
       break;
     case Kind::Binding:
     case Kind::Buttons:
-      g_slot = std::clamp(g_slot + d, 0, 1);
+      g_slot = g_page == kControllersPage ? 1 : std::clamp(g_slot + d, 0, 1);
       break;
   }
 }
@@ -934,6 +1056,7 @@ void horizontal(int d) {
 void set_page(int p) {
   p = (p + kPageCount) % kPageCount;
   if (p == g_page) return;
+  leave_controllers();
   g_page = p;
   g_focus = 0;
   g_slot = 0;
@@ -978,7 +1101,7 @@ Hit hit_test(int px, int py) {
       return h;
     }
   if (y >= kButtonsY && y < kButtonsY + kRowH)
-    for (int b = 0; b < 2; ++b)
+    for (int b = g_page == kControllersPage && !g_pad_view.setup ? 1 : 0; b < 2; ++b)
       if (x >= kButtonX[b] && x < kButtonX[b] + kButtonW) {
         h.what = Hit::Button;
         h.index = int(g_rows.size()) - 1;
@@ -1086,7 +1209,23 @@ PadMode pad_mode() {
 bool on_key(u32 vk, bool down, bool repeat) {
   std::lock_guard<std::recursive_mutex> lk(g_mu);
   if (g_state != State::Open) return g_state != State::Closed;
-  if (!down || g_online_edit.valid()) return true;
+  if (!down || g_edit.valid()) return true;
+  if (g_page == kControllersPage && (vk == VK_PRIOR || vk == VK_NEXT)) {
+    g_pad_view.bank = std::clamp(g_pad_view.bank + (vk == VK_PRIOR ? -1 : 1), 0, g_pad_view.banks() - 1);
+    return true;
+  }
+  if (auto& setup = g_pad_view.setup) {
+    if (repeat) return true;
+    if (vk == VK_ESCAPE) finish_setup(false);
+    else if (vk == VK_BACK) {
+      setup->back(g_pad_view.raw);
+      g_slot = 0;
+    } else if (setup->done()) {
+      if (vk == VK_LEFT || vk == VK_RIGHT) g_slot = vk == VK_RIGHT;
+      if (vk == VK_RETURN) finish_setup(g_slot == 0);
+    } else if (vk == VK_SPACE) setup->skip(g_pad_view.raw);
+    return true;
+  }
   if (repeat && g_page == kOnlinePage && (vk == VK_LEFT || vk == VK_RIGHT)) return true;
   if (g_capturing) {
     if (repeat) return true;
@@ -1132,9 +1271,13 @@ bool on_key(u32 vk, bool down, bool repeat) {
 
 void on_mouse_move(int x, int y) {
   std::lock_guard<std::recursive_mutex> lk(g_mu);
-  if (g_state != State::Open || g_capturing || g_online_edit.valid()) return;
+  if (g_state != State::Open || g_capturing || g_edit.valid()) return;
   update_client_size();
   Hit h = hit_test(x, y);
+  if (g_pad_view.setup) {
+    if (g_pad_view.setup->done() && h.what == Hit::Button) g_slot = h.slot;
+    return;
+  }
   if (g_drag_slider) {
     Row& r = g_rows[size_t(g_focus)];
     if (r.kind == Kind::Slider) slide_to(r, h.x);
@@ -1149,9 +1292,18 @@ void on_mouse_move(int x, int y) {
 
 void on_mouse_button(int button, bool down, int x, int y) {
   std::lock_guard<std::recursive_mutex> lk(g_mu);
-  if (g_state != State::Open || g_online_edit.valid()) return;
+  if (g_state != State::Open || g_edit.valid()) return;
   if (!down) {
     g_drag_slider = false;
+    return;
+  }
+  if (g_pad_view.setup) {
+    if (button == 1) finish_setup(false);
+    else if (button == 0 && g_pad_view.setup->done()) {
+      update_client_size();
+      Hit h = hit_test(x, y);
+      if (h.what == Hit::Button) finish_setup(h.slot == 0);
+    }
     return;
   }
   if (g_capturing) {
@@ -1202,7 +1354,11 @@ void on_mouse_button(int button, bool down, int x, int y) {
 
 void on_wheel(int delta) {
   std::lock_guard<std::recursive_mutex> lk(g_mu);
-  if (g_state != State::Open || g_online_edit.valid()) return;
+  if (g_state != State::Open || g_edit.valid()) return;
+  if (g_page == kControllersPage) {
+    g_pad_view.bank = std::clamp(g_pad_view.bank - delta / WHEEL_DELTA, 0, g_pad_view.banks() - 1);
+    return;
+  }
   if (g_capturing) {
     capture_input(delta > 0 ? bindings::kWheelUp : bindings::kWheelDown);
     return;
@@ -1263,12 +1419,30 @@ void tick() {
                                                                  : 0;
   bool fresh = (pressed & (XINPUT_GAMEPAD_DPAD_UP | XINPUT_GAMEPAD_DPAD_DOWN | XINPUT_GAMEPAD_DPAD_LEFT | XINPUT_GAMEPAD_DPAD_RIGHT)) ||
                stick_pressed;
-  if (g_online_edit.valid()) {
+  if (g_page == kControllersPage && !g_edit.valid()) {
+    if (Clock::now() >= g_scan_at) scan_controllers();
+    if (g_pad_view.reading && !pads::raw_state(g_pad_view.raw)) {
+      g_pad_view.reading = false;
+      scan_controllers();
+    }
+    if (g_pad_view.setup) {
+      if (!input_isolated() && input_has_focus()) g_pad_view.setup->sample(g_pad_view.raw, Clock::now());
+      g_repeat_dir = dir;
+      g_repeat_at = Clock::time_point::max();
+      return;
+    }
+  }
+  if (g_edit.valid()) {
     // Track held buttons, but keep the answer (including a held direction) with the dialog.
     g_repeat_dir = dir;
     g_repeat_at = Clock::time_point::max();
-    if (g_online_edit.wait_for(std::chrono::seconds(0)) == std::future_status::ready) {
-      if (!g_online_edit.get()) toast("COULD NOT SAVE ONLINE SETTINGS");
+    if (g_edit.wait_for(std::chrono::seconds(0)) == std::future_status::ready) {
+      bool ok = g_edit.get();
+      if (g_forget_id) {
+        if (ok) toast(pads::forget_mapping(g_forget_id) ? "CONTROLLER SETUP FORGOTTEN" : "COULD NOT FORGET SETUP");
+        g_forget_id = 0;
+        g_scan_at = {};
+      } else if (!ok) toast("COULD NOT SAVE ONLINE SETTINGS");
       rebuild();
     }
     return;
@@ -1289,7 +1463,7 @@ void tick() {
     else horizontal(dir == 3 ? -1 : 1);
   }
   if (pressed & XINPUT_GAMEPAD_A) activate();
-  if (g_online_edit.valid()) return;
+  if (g_edit.valid() || g_pad_view.setup) return;
   if (pressed & XINPUT_GAMEPAD_X) clear_slot();
   if (pressed & XINPUT_GAMEPAD_LEFT_SHOULDER) set_page(g_page - 1);
   if (pressed & XINPUT_GAMEPAD_RIGHT_SHOULDER) set_page(g_page + 1);
@@ -1727,11 +1901,73 @@ bool init_gfx(ID3D11Device* dev) {
 
 struct Snapshot {
   std::vector<Row> rows;
+  ControllerView controller;
   GradePreview* preview = nullptr;
   int page = 0, focus = 0, slot = 0, scroll = 0;
   bool capturing = false, closing = false;
   std::string toast;
 };
+
+void draw_inputs(const ControllerView& v) {
+  if (!v.reading) return;
+  const auto& raw = v.raw;
+  float y = v.setup && v.setup->done() ? 396 : 328;
+  std::string title = "LIVE INPUT";
+  if (v.banks() > 1) title += acfa::strprintf("    %d / %d    PAGE UP / DOWN", v.bank + 1, v.banks());
+  text(title, g_gfx.row, 94, y, kRowR, y + 28, 0.8f);
+  y += 32;
+  frame(kRowL, y, kRowR, y + 148, 0.55f, 0.28f);
+  for (int i = 0; i < v.axes; ++i) {
+    int n = v.bank * v.axes + i;
+    if (n >= int(raw.axes.size())) break;
+    float x = 94 + (i % 5) * 220, top = y + 6 + (i / 5) * 34;
+    text("Axis " + std::to_string(n), g_gfx.tab, x, top, x + 72, top + 28, 0.8f);
+    float left = x + 80;
+    color(0.25f);
+    fill_rect(left, top + 9, left + 120, top + 19);
+    color(0.8f);
+    fill_rect(left, top + 9, left + 120 * (raw.axes[n] + 32768) / 65535.f, top + 19);
+    float mark = v.setup && !v.setup->done() ? left + 120 * (v.setup->rest(n) + 32768) / 65535.f : left + 60;
+    line(mark, top + 4, mark, top + 24, 0.55f);
+  }
+  auto light = [](float x, float y, const std::string& label, bool on) {
+    color(on ? 0.95f : 0.18f);
+    fill_rect(x, y, x + 29, y + 26);
+    text(label, g_gfx.tab, x, y, x + 29, y + 26, on ? 0.05f : 0.72f);
+  };
+  if (v.bank * v.buttons < int(raw.buttons.size()))
+    text("Buttons", g_gfx.row, 94, y + 76, 189, y + 102, 0.8f);
+  for (int i = 0; i < v.buttons; ++i) {
+    int n = v.bank * v.buttons + i;
+    if (n >= int(raw.buttons.size())) break;
+    light(192 + i * 31, y + 76, std::to_string(n), raw.buttons[n]);
+  }
+  for (int i = 0; i < v.hats; ++i) {
+    int n = v.bank * v.hats + i;
+    if (n >= int(raw.hats.size())) break;
+    float x = 94 + i * 274;
+    text("Hat " + std::to_string(n), g_gfx.row, x, y + 112, x + 96, y + 138, 0.8f);
+    const char* directions[] = {"U", "R", "D", "L"};
+    for (int j = 0; j < 4; ++j) light(x + 98 + j * 34, y + 112, directions[j], raw.hats[n] & (1 << j));
+  }
+}
+
+void draw_setup(const pads::Setup& setup) {
+  if (setup.done()) {
+    for (int i = 0; i < setup.count; ++i) {
+      float x = 94 + (i / 10) * 562, y = kListTop + (i % 10) * 26;
+      text(setup.label(i), g_gfx.row, x, y, x + 242, y + 26, 0.72f);
+      text(setup.describe(i), g_gfx.help, x + 248, y, x + 526, y + 26, 0.95f);
+    }
+    return;
+  }
+  int step = setup.step();
+  frame(kRowL, kListTop, kRowR, 298, 0.55f, 0.28f);
+  text(acfa::strprintf("CONTROL  %d / %d", step + 1, setup.count), g_gfx.row, 94, 140, kRowR, 172, 0.7f);
+  std::string prompt = "Press or move what should be ";
+  text(prompt + setup.label(step), g_gfx.dlg_title, 94, 178, kRowR - 15, 225, 0.95f);
+  text(setup.hint(), g_gfx.help, 94, 238, kRowR - 15, 278, 0.85f);
+}
 
 void draw(const Snapshot& s, u32 w, u32 h) {
   reset_transform();
@@ -1759,14 +1995,17 @@ void draw(const Snapshot& s, u32 w, u32 h) {
 
   // Rows.
   int n = int(s.rows.size()) - 1;
+  const auto& setup = s.controller.setup;
+  if (setup) draw_setup(*setup);
+  if (s.page == kControllersPage) draw_inputs(s.controller);
   bool comparing = s.focus >= 0 && s.focus < n && grade_row(s.rows[size_t(s.focus)].id);
-  for (int v = 0; v < kVisibleRows && s.scroll + v < n; ++v) {
+  for (int v = 0; !setup && v < kVisibleRows && s.scroll + v < n; ++v) {
     int i = s.scroll + v;
     const Row& r = s.rows[size_t(i)];
     float y0 = kListTop + float(v) * kPitch, y1 = y0 + kRowH, ym = (y0 + y1) / 2;
     bool focused = i == s.focus;
     bool bind = r.kind == Kind::Binding;
-    float divider = bind ? kBindDivider : 332;
+    float divider = bind || (s.page == kControllersPage && r.kind == Kind::Action) ? kBindDivider : 332;
     float right = grade_row(r.id) ? kGradeRowR : kRowR;
     float arrow = arrow_right(r.id), bar = bar_right(r.id);
     if (focused) selected_fill(kRowL + 1, y0 + 1, bind ? divider : right - 1, y1 - 1);
@@ -1822,10 +2061,11 @@ void draw(const Snapshot& s, u32 w, u32 h) {
   if (s.scroll + kVisibleRows < n) triangle(kRowR - 12, kListBottom + 2, 0, 1, 0.5f);
 
   // Buttons.
-  const char* names[2] = {"DEFAULT", "CLOSE"};
-  for (int b = 0; b < 2; ++b) {
+  const char* names[2] = {setup ? "SAVE" : "DEFAULT", setup ? "DISCARD" : "CLOSE"};
+  int first = s.page != kControllersPage ? 0 : !setup ? 1 : setup->done() ? 0 : 2;
+  for (int b = first; b < 2; ++b) {
     float x0 = kButtonX[b], x1 = x0 + kButtonW;
-    bool on = s.focus == n && s.slot == b;
+    bool on = (setup || s.focus == n) && s.slot == b;
     if (on) selected_fill(x0 + 1, kButtonsY + 1, x1 - 1, kButtonsY + kRowH - 1);
     frame(x0, kButtonsY, x1, kButtonsY + kRowH, 0.55f, 0.28f);
     text(names[b], g_gfx.button, x0, kButtonsY, x1, kButtonsY + kRowH, 0.86f);
@@ -1836,6 +2076,8 @@ void draw(const Snapshot& s, u32 w, u32 h) {
   line(0, 638.5f, kW, 638.5f, 0.62f);
   line(0, 676.5f, kW, 676.5f, 0.62f);
   std::string help = !s.toast.empty() ? s.toast
+                     : setup && setup->done() ? "LEFT / RIGHT  CHOOSE      ENTER  ACCEPT      BACKSPACE  BACK      ESC  DISCARD"
+                     : setup ? "SPACE  SKIP      BACKSPACE  BACK      ESC  CANCEL"
                      : comparing && !s.preview ? "The preview appears once the game has drawn a picture"
                      : s.capturing    ? "ESC  CANCEL      DELETE  CLEAR"
                      : s.focus >= 0 && s.focus < n ? s.rows[size_t(s.focus)].help
@@ -1918,16 +2160,17 @@ void render(ID3D11Device* dev, ID3D11DeviceContext* ctx, ID3D11Texture2D* backbu
   }
   if (!g_gfx.ok) return;
   Snapshot s;
-  bool page = false, online_edit = false;
+  bool page = false, editing = false;
   {
     std::lock_guard<std::recursive_mutex> lk(g_mu);
     State st = g_state.load();
     if (st != State::Closed) {
       page = true;
-      online_edit = g_online_edit.valid();
+      editing = g_edit.valid();
       s.closing = st == State::Closing;
       s.rows = g_rows;
       s.page = g_page;
+      if (g_page == kControllersPage) s.controller = g_pad_view;
       s.focus = g_focus;
       s.slot = g_slot;
       s.scroll = g_scroll;
@@ -1938,8 +2181,8 @@ void render(ID3D11Device* dev, ID3D11DeviceContext* ctx, ID3D11Texture2D* backbu
   if (s.rows.empty() && !s.closing) page = false;
   DialogView dv;
   bool dialog = sysdlg::view(&dv);  // a system dialog: over the game (and over PC SETTINGS)
-  if (dialog && online_edit && (dv.kind == DialogView::Question || dv.kind == DialogView::Message))
-    dv.heading = "ONLINE PLAY";
+  if (dialog && editing && (dv.kind == DialogView::Question || dv.kind == DialogView::Message))
+    dv.heading = s.page == kControllersPage ? "CONTROLLERS" : "ONLINE PLAY";
   if (!dialog) s.preview = preview;
   if (!page && !dialog) return;
   ID3D11DeviceContext1* ctx1 = nullptr;

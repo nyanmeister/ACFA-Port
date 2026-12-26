@@ -22,6 +22,7 @@ std::string g_file;
 acfa::settings::Display g_display;
 acfa::settings::Game g_game;
 acfa::settings::Online g_online;
+std::map<std::string, std::string> g_pad_mappings;
 Mode g_last_full = Mode::Borderless;  // what F11 / Alt+Enter switch to from a window
 
 // Re-reads the file (it may have been edited since), changes the given values and saves it.
@@ -49,6 +50,13 @@ void init(const std::string& file, std::vector<std::string>* notes) {
   if (g_display.mode != Mode::Windowed) g_last_full = g_display.mode;
   g_game = acfa::settings::read_game(ini);
   g_online = acfa::settings::read_online(ini);
+  // The bindings reader expects PS3 controls. Take the device mappings out of its copy.
+  g_pad_mappings.clear();
+  for (const auto& [key, value] : ini.entries("gamepad")) {
+    if (!key.starts_with("mapping.")) continue;
+    g_pad_mappings[key.substr(8)] = value;
+    ini.remove("gamepad", key);
+  }
   bindings::load(ini);
   LOG_I("settings", "ORDER MATCH AI fixes %s; skip intro %s", g_game.arena_ai_fixes ? "on" : "off (scripts as on the console)",
         g_game.skip_intro ? "on" : "off");
@@ -99,6 +107,19 @@ void set_game(const acfa::settings::Game& g) {
   if (g.arena_ai_fixes != was.arena_ai_fixes)
     LOG_I("settings", "ORDER MATCH AI fixes %s (from the next match on)", g.arena_ai_fixes ? "on" : "off");
   if (g.skip_intro != was.skip_intro) LOG_I("settings", "skip intro %s (from the next start on)", g.skip_intro ? "on" : "off");
+}
+
+std::map<std::string, std::string> take_pad_mappings() {
+  std::lock_guard lk(g_mu);
+  return std::move(g_pad_mappings);
+}
+
+bool save_pad_mapping(const std::string& guid, const std::string& mapping) {
+  std::lock_guard lk(g_mu);
+  return update_file([&](acfa::Ini& ini) {
+    if (mapping.empty()) ini.remove("gamepad", "mapping." + guid);
+    else ini.set("gamepad", "mapping." + guid, mapping);
+  });
 }
 
 void set_pad_background(bool on) {

@@ -4,6 +4,7 @@
 
 Changes on the Linux branch, on top of 0.7.6.
 
+- **PC SETTINGS > CONTROLLERS** lists devices and lets Linux players check live inputs, set up joysticks and save or forget layouts without restarting.
 - **PC SETTINGS > ONLINE** lets you turn online play on or off, choose your name and port, search locally and manage players. Changes apply on restart.
 - **COLOUR GRADE** and **GRADE STRENGTH** in PC SETTINGS > DISPLAY take effect at once, with a split preview of the game's picture.
 - **A window closed from outside no longer crashes the game.** When another program destroyed

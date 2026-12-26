@@ -380,6 +380,11 @@ Ini load_or_create(const std::filesystem::path& file, std::vector<std::string>* 
       changed = true;
     }
   }
+  constexpr auto mapping_note = "# PC SETTINGS > CONTROLLERS saves each Linux controller setup as mapping.<guid> = <SDL mapping>.";
+  if (ini.text().find(mapping_note) == std::string::npos) {
+    ini.add_line("gamepad", mapping_note);
+    changed = true;
+  }
   if (changed) {
     try {
       ini.save(file);

@@ -11,10 +11,26 @@
 #include <cstddef>
 
 #include "common/bytes.h"
+#include "runtime/pad_setup.h"
 
 namespace rt::pads {
 
 constexpr int kSlots = 4;
+
+// PC SETTINGS selects a live instance. A saved setup covers all devices with its GUID.
+struct Controller {
+  u32 id;
+  std::string name, guid;
+  bool mapped, ignored, saved;
+  bool operator==(const Controller&) const = default;
+};
+std::vector<Controller> controllers();
+// The page keeps one raw reader open for both the live display and the questions.
+bool begin_setup(u32 id);
+bool raw_state(RawState& out);
+void end_setup();
+bool apply_mapping(u32 id, const std::string& mapping);
+bool forget_mapping(u32 id);
 
 // Controller slot `slot` (0-3): the XInput controllers first (in their XInput order), then the
 // PlayStation controllers in the order they were connected. False when the slot holds none.

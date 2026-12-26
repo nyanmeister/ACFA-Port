@@ -2,6 +2,7 @@
 // the PC SETTINGS screen (ui/overlay.h) and the window's own keys (F11 / Alt+Enter, resizing),
 // saved after each change. Online settings apply at the next start.
 #pragma once
+#include <map>
 #include <string>
 #include <vector>
 
@@ -46,5 +47,8 @@ acfa::settings::Online online();  // [online] for the next start
 bool set_online(const acfa::settings::Online& o);  // false if the change could not be saved
 // [gamepad] background: controllers drive the game while another window has the focus.
 void set_pad_background(bool on);
+// Mappings at startup, keyed by joystick GUID. An empty replacement removes a setup.
+std::map<std::string, std::string> take_pad_mappings();
+bool save_pad_mapping(const std::string& guid, const std::string& mapping);
 
 }  // namespace rt::settings

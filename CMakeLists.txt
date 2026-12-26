@@ -188,6 +188,8 @@ if(ACFA_GEN_SRC)
     target_include_directories(acfa-bindings-test BEFORE PRIVATE ${CMAKE_SOURCE_DIR}/src/runtime/linux/include)
     target_include_directories(acfa-bindings-test PRIVATE ${CMAKE_SOURCE_DIR}/src ${ACFA_VERSION_DIR})
     target_link_libraries(acfa-bindings-test PRIVATE acfa_common PkgConfig::ACFA_HOST)
+    add_executable(acfa-pad-setup-test EXCLUDE_FROM_ALL tests/pad_setup_test.cpp src/runtime/pad_setup.cpp)
+    target_include_directories(acfa-pad-setup-test PRIVATE ${CMAKE_SOURCE_DIR}/src)
   endif()
 endif()
 
