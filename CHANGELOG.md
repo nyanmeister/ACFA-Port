@@ -1,5 +1,19 @@
 # Changelog
 
+## 0.7.6-linux.11 (2026-12-26)
+
+- **The KEY GUIDE draws your controller's own buttons.** A PlayStation pad gets the shapes in
+  their colours, an Xbox pad its coloured letters, a Switch pad its letters where that pad has
+  them, each with shoulder caps, stick rings, a small d-pad and START / SELECT under the name
+  the pad prints (OPTIONS, CREATE, MENU, VIEW, + and -). linux.10 showed these as words.
+- **PC SETTINGS > CONTROLLERS > BUTTON PICTURES**, per controller: AUTO, PLAYSTATION, XBOX,
+  NINTENDO or NUMBERS. AUTO says what it picked ("AUTO: XBOX"). A gamepad the port cannot place
+  gets Xbox pictures; a joystick that needed SET UP THIS CONTROLLER gets NUMBERS (button
+  numbers, hat arrows, axes) until you choose otherwise.
+- For a controller you set up yourself, a picture set labels the button's place on the
+  controller as your mission setup describes it: if button 6 is R2 in a mission and you made it
+  CROSS in menus, "Enter" shows the right trigger's picture, because that is the button you press.
+
 ## 0.7.6-linux.10 (2026-12-26)
 
 - **The KEY GUIDE shows what you press.** The panel that START opens in the menus, and the
