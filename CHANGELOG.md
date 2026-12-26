@@ -1,5 +1,19 @@
 # Changelog
 
+## 0.7.6-linux.10 (2026-12-26)
+
+- **The KEY GUIDE shows what you press.** The panel that START opens in the menus, and the
+  strip at the top right, used to show PS3 buttons whatever you were playing with. Now they
+  show your own inputs for each action: key caps and a small mouse with the button lit for
+  keyboard and mouse, the numbered buttons, hat arrows and axes of a joystick set up under
+  CONTROLLERS (its menu inputs, where they differ from the mission ones), a gamepad's own
+  button names. They follow the device you touched last, also while the panel is open. A dash
+  means nothing does that action in menus; MENU KEYS or CONTROLLERS can give it an input.
+- PC SETTINGS > GAME > KEY GUIDE: YOUR INPUTS (the default) or PS3 BUTTONS, which leaves the
+  game's own panel as it was. A change shows the next time a guide is filled (reopen the
+  panel, or change menus for the strip).
+- Not covered: AC TEST's START MENU prompt, the KEY ASSIGN screen, the tutorial pictures.
+
 ## 0.7.6-linux.9 (2026-12-26)
 
 - **PC SETTINGS > CONTROLLERS: TRY IN AC TEST.** Choose it and the screen closes and the game
