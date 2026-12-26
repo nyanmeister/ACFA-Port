@@ -40,9 +40,11 @@ namespace {
 using Clock = std::chrono::steady_clock;
 
 // ---------------------------------------------------------------------------------------------
-// Model: two pages of rows, rebuilt from the live settings after every change.
+// Rows rebuilt from the live settings after every change.
 enum class Kind { Choice, Slider, Binding, Buttons };
-enum Id { kFps, kMode, kMonitor, kWindow, kFsResolution, kFsRefresh, kRenderScale, kMouseMode, kSensitivityX, kSensitivityY, kInvertX, kInvertY, kArenaFixes, kSkipIntro, kPadBackground, kBind, kButtons };
+enum Id { kFps, kMode, kMonitor, kWindow, kFsResolution, kFsRefresh, kRenderScale, kGrade, kGradeStrength,
+          kMouseMode, kSensitivityX, kSensitivityY, kInvertX, kInvertY, kArenaFixes, kSkipIntro, kPadBackground, kBind, kButtons };
+constexpr const char* kGrades[] = {"off", "horizon", "ember", "clarity"};
 
 struct Row {
   Kind kind = Kind::Choice;
@@ -307,6 +309,25 @@ std::vector<Row> build_rows(int page) {
       rs.side_note = acfa::strprintf("%ld x %ld", rw, rh);
     }
     rows.push_back(rs);
+    Row grade;
+    grade.id = kGrade;
+    grade.label = "COLOUR GRADE";
+    for (const char* name : kGrades) {
+      if (cfg().grade == name) grade.index = int(grade.options.size());
+      grade.options.push_back(upper(name));
+    }
+    grade.help = "Choose the colours of the picture. OFF keeps the game's own colours";
+    rows.push_back(grade);
+    Row strength;
+    strength.kind = Kind::Slider;
+    strength.id = kGradeStrength;
+    strength.label = "GRADE STRENGTH";
+    strength.value = cfg().grade_strength;
+    strength.value_note = acfa::strprintf("%d %%", cfg().grade_strength);
+    strength.hi = 100;
+    strength.step = 5;
+    strength.help = "Set how much the chosen grade changes the colours";
+    rows.push_back(strength);
   } else if (page == kGamePage) {  // optional changes to the game itself ([game])
     Row af;
     af.kind = Kind::Choice;
@@ -410,7 +431,12 @@ constexpr float kRowL = 76, kRowR = 1204;
 constexpr float kButtonsY = 590;
 constexpr int kVisibleRows = int((kListBottom - kListTop + kPitch - kRowH) / kPitch);  // 10
 constexpr float kSlotX[2] = {600, 905}, kSlotW = 290, kBindDivider = 466;  // binding rows: wider caption column
-constexpr float kArrowL = 472, kArrowR = 1054, kBarL = 505, kBarR = 1023;
+constexpr float kArrowL = 472, kBarL = 505;
+// The two grade rows leave room for the picture on their right, even with MONITOR and REFRESH RATE.
+bool grade_row(Id id) { return id == kGrade || id == kGradeStrength; }
+constexpr float kGradeRowR = 838;
+float arrow_right(Id id) { return grade_row(id) ? kGradeRowR - 30 : 1054; }
+float bar_right(Id id) { return arrow_right(id) - 31; }
 constexpr float kTabY = 34, kTabH = 30;
 constexpr float kTabX[kPageCount] = {536, 696, 944, 1094}, kTabW[kPageCount] = {150, 238, 140, 110};
 constexpr float kButtonX[2] = {76, 287}, kButtonW = 199;
@@ -518,6 +544,9 @@ void apply_choice(Row& r, int index) {
       if (index < int(choices.size())) settings::set_fps(choices[size_t(index)].fps);
       break;
     }
+    case kGrade:
+      settings::set_grade(kGrades[index]);
+      break;
     case kMode:  // applied once the choice rests (g_pending)
       g_pending.mode = true;
       g_pending.m = index == 1   ? acfa::settings::Mode::Borderless
@@ -606,8 +635,14 @@ void apply_slider(Row& r, double v) {
     settings::save_bindings();
   } else if (r.id == kRenderScale) {
     settings::set_render_scale(int(std::lround(v)));
+  } else if (r.id == kGradeStrength) {
+    settings::set_grade_strength(int(v));
   }
   rebuild();
+}
+
+void slide_to(Row& r, float x) {
+  apply_slider(r, r.lo + (r.hi - r.lo) * std::clamp((x - kBarL) / (bar_right(r.id) - kBarL), 0.0f, 1.0f));
 }
 
 void set_binding(size_t control, int slot, u32 code, bool menu) {
@@ -652,6 +687,8 @@ void defaults() {
     settings::set_fullscreen_mode(0, 0, 0);
     settings::set_window_size(1280, 720);
     settings::set_render_scale(100);
+    settings::set_grade("off");
+    settings::set_grade_strength(100);
   } else if (g_page == 1) {
     bindings::reset_defaults(bindings::Layer::Game);
     bindings::set_mouse(bindings::MouseSettings{});
@@ -728,7 +765,13 @@ void horizontal(int d) {
       apply_choice(r, r.index + d);
       break;
     case Kind::Slider:
-      apply_slider(r, r.value + d * r.step);
+      if (r.id == kGradeStrength) {
+        // A file or command line value can be between ticks. Move to the next one in this direction.
+        double tick = r.value / r.step;
+        apply_slider(r, (d > 0 ? std::floor(tick) + 1 : std::ceil(tick) - 1) * r.step);
+      } else {
+        apply_slider(r, r.value + d * r.step);
+      }
       break;
     case Kind::Binding:
     case Kind::Buttons:
@@ -798,6 +841,7 @@ Hit hit_test(int px, int py) {
   if (i >= list_rows()) return h;
   h.index = i;
   const Row& r = g_rows[size_t(i)];
+  if (grade_row(r.id) && x >= kGradeRowR) return h;
   h.what = Hit::Row;
   if (r.kind == Kind::Binding) {
     for (int s = 0; s < 2; ++s)
@@ -807,9 +851,9 @@ Hit hit_test(int px, int py) {
       }
   } else if (x >= kArrowL - 18 && x < kArrowL + 18) {
     h.what = Hit::ArrowL;
-  } else if (x >= kArrowR - 18 && x < kArrowR + 18) {
+  } else if (x >= arrow_right(r.id) - 18 && x < arrow_right(r.id) + 18) {
     h.what = Hit::ArrowR;
-  } else if (r.kind == Kind::Slider && x >= kBarL && x < kBarR) {
+  } else if (r.kind == Kind::Slider && x >= kBarL && x < bar_right(r.id)) {
     h.what = Hit::Bar;
   }
   return h;
@@ -836,7 +880,11 @@ int g_repeat_dir = 0;
 // ---------------------------------------------------------------------------------------------
 bool is_open() { return g_state.load(std::memory_order_relaxed) != State::Closed; }
 
-bool screen_up() { return is_open() || sysdlg::shown(); }
+bool screen_up(bool* settings_open) {
+  State state = g_state.load(std::memory_order_relaxed);
+  if (settings_open) *settings_open = state == State::Open;
+  return state != State::Closed || sysdlg::shown();
+}
 
 DialogHit dialog_hit(const DialogView& v, int px, int py) {
   int w = 0, h = 0;
@@ -936,7 +984,7 @@ void on_mouse_move(int x, int y) {
   Hit h = hit_test(x, y);
   if (g_drag_slider) {
     Row& r = g_rows[size_t(g_focus)];
-    if (r.kind == Kind::Slider) apply_slider(r, r.lo + (r.hi - r.lo) * std::clamp((h.x - kBarL) / (kBarR - kBarL), 0.0f, 1.0f));
+    if (r.kind == Kind::Slider) slide_to(r, h.x);
     return;
   }
   if (h.what == Hit::Row || h.what == Hit::Slot || h.what == Hit::ArrowL || h.what == Hit::ArrowR || h.what == Hit::Bar ||
@@ -986,7 +1034,7 @@ void on_mouse_button(int button, bool down, int x, int y) {
     case Hit::Bar: {
       g_focus = h.index;
       Row& r = g_rows[size_t(g_focus)];
-      apply_slider(r, r.lo + (r.hi - r.lo) * std::clamp((h.x - kBarL) / (kBarR - kBarL), 0.0f, 1.0f));
+      slide_to(r, h.x);
       g_drag_slider = true;
       break;
     }
@@ -1515,6 +1563,7 @@ bool init_gfx(ID3D11Device* dev) {
 
 struct Snapshot {
   std::vector<Row> rows;
+  GradePreview* preview = nullptr;
   int page = 0, focus = 0, slot = 0, scroll = 0;
   bool capturing = false, closing = false;
   std::string toast;
@@ -1546,6 +1595,7 @@ void draw(const Snapshot& s, u32 w, u32 h) {
 
   // Rows.
   int n = int(s.rows.size()) - 1;
+  bool comparing = s.focus >= 0 && s.focus < n && grade_row(s.rows[size_t(s.focus)].id);
   for (int v = 0; v < kVisibleRows && s.scroll + v < n; ++v) {
     int i = s.scroll + v;
     const Row& r = s.rows[size_t(i)];
@@ -1553,25 +1603,40 @@ void draw(const Snapshot& s, u32 w, u32 h) {
     bool focused = i == s.focus;
     bool bind = r.kind == Kind::Binding;
     float divider = bind ? kBindDivider : 332;
-    if (focused) selected_fill(kRowL + 1, y0 + 1, bind ? divider : kRowR - 1, y1 - 1);
-    frame(kRowL, y0, kRowR, y1, 0.55f, 0.28f);
+    float right = grade_row(r.id) ? kGradeRowR : kRowR;
+    float arrow = arrow_right(r.id), bar = bar_right(r.id);
+    if (focused) selected_fill(kRowL + 1, y0 + 1, bind ? divider : right - 1, y1 - 1);
+    frame(kRowL, y0, right, y1, 0.55f, 0.28f);
     float g = r.enabled ? 0.83f : 0.42f;
     text(r.label, g_gfx.label, 94, y0, divider - 6, y1, g);
     line(divider + 0.5f, y0 + 7, divider + 0.5f, y1 - 7, 0.4f);
     if (r.kind == Kind::Choice) {
       triangle(kArrowL, ym, -1, 0, r.enabled && r.index > 0 ? 0.6f : 0.25f);
-      triangle(kArrowR, ym, 1, 0, r.enabled && r.index + 1 < int(r.options.size()) ? 0.6f : 0.25f);
-      if (r.index >= 0 && r.index < int(r.options.size())) text(r.options[size_t(r.index)], g_gfx.value, kBarL, y0, kBarR, y1, g);
+      triangle(arrow, ym, 1, 0, r.enabled && r.index + 1 < int(r.options.size()) ? 0.6f : 0.25f);
+      if (r.index >= 0 && r.index < int(r.options.size())) text(r.options[size_t(r.index)], g_gfx.value, kBarL, y0, bar, y1, g);
+      if (r.id == kGrade && comparing && s.preview) {
+        constexpr float x = 864, width = 336, height = 189, mid = x + width / 2;
+        float y = y0 + 29;
+        text("ORIGINAL", g_gfx.tab, x, y0, mid, y - 5, 0.83f);
+        text(r.options[size_t(r.index)], g_gfx.tab, mid, y0, x + width, y - 5, 0.83f);
+        frame(x - 4, y - 4, x + width + 4, y + height + 4, 0.55f, 0.28f);
+        color(0.7f);
+        fill_rect(x, y, x + width, y + height);  // visible through the gap between halves
+        // Round both edges with the frame. Rounding the size alone can leave a strip uncovered.
+        int left = int(std::round(c.ox + x * c.scale)), top = int(std::round(c.oy + y * c.scale));
+        *s.preview = {left, top, int(std::round(c.ox + (x + width) * c.scale)) - left,
+                      int(std::round(c.oy + (y + height) * c.scale)) - top};
+      }
     } else if (r.kind == Kind::Slider) {
       text(r.value_note, g_gfx.value, 336, y0, 440, y1, 0.8f);
-      if (!r.side_note.empty()) text(r.side_note, g_gfx.value, kArrowR + 16, y0, kRowR - 8, y1, 0.8f);
+      if (!r.side_note.empty()) text(r.side_note, g_gfx.value, arrow + 16, y0, right - 8, y1, 0.8f);
       triangle(kArrowL, ym, -1, 0, 0.6f);
-      triangle(kArrowR, ym, 1, 0, 0.6f);
+      triangle(arrow, ym, 1, 0, 0.6f);
       float f = float((r.value - r.lo) / (r.hi - r.lo));
       color(0.3f);
-      fill_rect(kBarL, ym - 5, kBarL + (kBarR - kBarL) * f, ym + 6);
+      fill_rect(kBarL, ym - 5, kBarL + (bar - kBarL) * f, ym + 6);
       color(0.5f);
-      stroke_rect(kBarL + 0.5f, ym - 5.5f, kBarR - 0.5f, ym + 5.5f);
+      stroke_rect(kBarL + 0.5f, ym - 5.5f, bar - 0.5f, ym + 5.5f);
     } else if (bind) {
       text(r.tag, g_gfx.small, divider + 4, y0, kSlotX[0] - 10, y1, 0.55f);
       for (int k = 0; k < 2; ++k) {
@@ -1605,6 +1670,7 @@ void draw(const Snapshot& s, u32 w, u32 h) {
   line(0, 638.5f, kW, 638.5f, 0.62f);
   line(0, 676.5f, kW, 676.5f, 0.62f);
   std::string help = !s.toast.empty() ? s.toast
+                     : comparing && !s.preview ? "The preview appears once the game has drawn a picture"
                      : s.capturing    ? "ESC  CANCEL      DELETE  CLEAR"
                      : s.focus >= 0 && s.focus < n ? s.rows[size_t(s.focus)].help
                                                     : "";
@@ -1678,7 +1744,7 @@ void draw_dialog(const DialogView& v, u32 w, u32 h) {
 
 }  // namespace
 
-void render(ID3D11Device* dev, ID3D11DeviceContext* ctx, ID3D11Texture2D* backbuffer, u32 w, u32 h) {
+void render(ID3D11Device* dev, ID3D11DeviceContext* ctx, ID3D11Texture2D* backbuffer, u32 w, u32 h, GradePreview* preview) {
   if (!screen_up() || !backbuffer) return;
   if (!g_gfx.tried) {
     g_gfx.ok = init_gfx(dev);
@@ -1705,6 +1771,7 @@ void render(ID3D11Device* dev, ID3D11DeviceContext* ctx, ID3D11Texture2D* backbu
   if (s.rows.empty() && !s.closing) page = false;
   DialogView dv;
   bool dialog = sysdlg::view(&dv);  // a system dialog: over the game (and over PC SETTINGS)
+  if (!dialog) s.preview = preview;
   if (!page && !dialog) return;
   ID3D11DeviceContext1* ctx1 = nullptr;
   if (FAILED(ctx->QueryInterface(__uuidof(ID3D11DeviceContext1), reinterpret_cast<void**>(&ctx1)))) return;
@@ -1722,7 +1789,10 @@ void render(ID3D11Device* dev, ID3D11DeviceContext* ctx, ID3D11Texture2D* backbu
       if (page) draw(s, w, h);
       if (dialog) draw_dialog(dv, w, h);
       HRESULT hr = g_gfx.dc->EndDraw();
-      if (FAILED(hr)) LOG_W("ui", "PC SETTINGS drawing failed (0x%08lx)", (unsigned long)hr);
+      if (FAILED(hr)) {
+        if (preview) *preview = {};
+        LOG_W("ui", "PC SETTINGS drawing failed (0x%08lx)", (unsigned long)hr);
+      }
       g_gfx.dc->SetTarget(nullptr);
       target->Release();
     }

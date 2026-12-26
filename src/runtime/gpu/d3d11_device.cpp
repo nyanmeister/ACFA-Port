@@ -8,9 +8,12 @@
 #include <chrono>
 #include <cmath>
 #include <cstdio>
+#include <exception>
 #include <filesystem>
+#include <future>
 #include <mutex>
 #include <set>
+#include <utility>
 
 #include "common/crypto.h"
 #include "common/file.h"
@@ -18,6 +21,7 @@
 #include "runtime/gpu/display.h"
 #include "runtime/gpu/window.h"
 #include "runtime/log.h"
+#include "runtime/settings.h"
 #include "runtime/ui/overlay.h"
 #ifndef _WIN32
 #include "runtime/linux/vkd3d_compile.h"
@@ -30,10 +34,13 @@ Device g_dev;
 HWND g_hwnd = nullptr;
 bool g_tearing = false;  // the swap chain was created with DXGI_SWAP_CHAIN_FLAG_ALLOW_TEARING
 ID3D11VertexShader* g_blit_vs = nullptr;
-ID3D11PixelShader* g_blit_ps = nullptr;
+ID3D11PixelShader* g_plain_ps = nullptr;
+ID3D11PixelShader* g_grade_ps = nullptr;
 ID3D11SamplerState* g_linear = nullptr;
-ID3D11Texture2D* g_last = nullptr;  // copy of the last presented frame (for captures)
+ID3D11Texture2D* g_last = nullptr;  // ungraded so a preview can start from the last frame before the page
 u32 g_last_w = 0, g_last_h = 0;
+ID3D11ShaderResourceView* g_preview = nullptr;
+ID3D11RasterizerState* g_scissor = nullptr;
 ID3D11Texture2D* g_ui_copy = nullptr;  // the composed back buffer while PC SETTINGS is open (captures)
 u32 g_ui_w = 0, g_ui_h = 0;
 // Exclusive fullscreen: requested by any thread, carried out on the presenting thread.
@@ -84,6 +91,57 @@ float4 ps_grade(VSOut i) : SV_Target {
   return float4(saturate(color + mask * %.4f * shift), 1);
 }
 )", shift, double(std::clamp(strength_percent, 0, 100)) / 100.0);
+}
+
+// Only bytecode compilation runs in the background. The presenting thread owns the shader
+// and keeps drawing with it until the replacement is ready. Coalesce slider moves to the latest.
+void update_grade(bool startup = false) {
+  static std::pair<std::string, int> wanted, building, applied;
+  static std::future<ID3DBlob*> pending;
+  if (!settings::take_grade_change(wanted.first, wanted.second) && !pending.valid()) return;
+
+  ID3DBlob* code = nullptr;
+  bool ready = false;
+  if (pending.valid() && pending.wait_for(std::chrono::seconds(0)) == std::future_status::ready) {
+    try {
+      code = pending.get();
+    } catch (const std::exception& e) {
+      LOG_W("gpu", "colour grade compilation failed: %s", e.what());
+    }
+    ready = building == wanted;
+    if (!ready && code) {
+      code->Release();
+      code = nullptr;
+    }
+  }
+  if (wanted == applied) return;
+  ID3D11PixelShader* next = nullptr;
+  if (wanted.first != "off" && wanted.second > 0) {
+    if (pending.valid()) return;
+    if (!ready) {
+      building = wanted;
+      auto compile = [src = grade_hlsl(wanted.first, wanted.second)] { return compile_hlsl(src, "ps_grade", "ps_5_0"); };
+      if (startup) {
+        code = compile();
+      } else {
+        try {
+          pending = std::async(std::launch::async, std::move(compile));
+          return;
+        } catch (const std::exception& e) {
+          LOG_W("gpu", "cannot start colour grade compilation: %s", e.what());
+        }
+      }
+    }
+    if (code) {
+      g_dev.dev->CreatePixelShader(code->GetBufferPointer(), code->GetBufferSize(), nullptr, &next);
+      code->Release();
+    }
+    if (next) LOG_I("gpu", "colour grade: %s at %d %%", wanted.first.c_str(), wanted.second);
+    else LOG_W("gpu", "colour grade '%s' unavailable; showing the game's own colours", wanted.first.c_str());
+  }
+  if (g_grade_ps) g_grade_ps->Release();
+  g_grade_ps = next;
+  applied = wanted;  // a failed shader is retried only after a change
 }
 
 }  // namespace
@@ -256,16 +314,15 @@ bool device_init(void* hwnd) {
   adapter->Release();
   dxdev->Release();
   ID3DBlob* vs = compile_hlsl(kBlitHlsl, "vs_main", "vs_5_0");
-  const bool graded = cfg().grade != "off" && cfg().grade_strength > 0;
-  ID3DBlob* ps = graded ? compile_hlsl(grade_hlsl(cfg().grade, cfg().grade_strength), "ps_grade", "ps_5_0") : nullptr;
-  if (graded && !ps) LOG_W("gpu", "colour grade '%s' did not compile; showing the game's own colours", cfg().grade.c_str());
-  if (ps) LOG_I("gpu", "colour grade: %s at %d %%", cfg().grade.c_str(), cfg().grade_strength);
-  if (!ps) ps = compile_hlsl(kBlitHlsl, "ps_main", "ps_5_0");
-  if (!vs || !ps) return false;
+  if (!vs) return false;
   g_dev.dev->CreateVertexShader(vs->GetBufferPointer(), vs->GetBufferSize(), nullptr, &g_blit_vs);
-  g_dev.dev->CreatePixelShader(ps->GetBufferPointer(), ps->GetBufferSize(), nullptr, &g_blit_ps);
   vs->Release();
+  ID3DBlob* ps = compile_hlsl(kBlitHlsl, "ps_main", "ps_5_0");
+  if (!ps) return false;
+  g_dev.dev->CreatePixelShader(ps->GetBufferPointer(), ps->GetBufferSize(), nullptr, &g_plain_ps);
   ps->Release();
+  if (!g_blit_vs || !g_plain_ps) return false;
+  update_grade(true);
   D3D11_SAMPLER_DESC smp{};
   smp.Filter = D3D11_FILTER_MIN_MAG_MIP_LINEAR;
   smp.AddressU = smp.AddressV = smp.AddressW = D3D11_TEXTURE_ADDRESS_CLAMP;
@@ -390,8 +447,90 @@ void request_exclusive(bool on, u32 w, u32 h, u32 hz) {
 }
 bool exclusive_active() { return g_exclusive.load(); }
 
+namespace {
+
+void blit(ID3D11ShaderResourceView* srv, ID3D11RenderTargetView* rtv, const D3D11_VIEWPORT& vp,
+          ID3D11PixelShader* ps, const D3D11_RECT* clip = nullptr) {
+  auto* c = g_dev.ctx;
+  c->OMSetRenderTargets(1, &rtv, nullptr);
+  c->OMSetBlendState(nullptr, nullptr, 0xffffffff);
+  c->OMSetDepthStencilState(nullptr, 0);
+  c->RSSetState(clip ? g_scissor : nullptr);
+  if (clip) c->RSSetScissorRects(1, clip);
+  c->RSSetViewports(1, &vp);
+  c->IASetInputLayout(nullptr);
+  c->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+  c->VSSetShader(g_blit_vs, nullptr, 0);
+  c->PSSetShader(ps, nullptr, 0);
+  c->PSSetShaderResources(0, 1, &srv);
+  c->PSSetSamplers(0, 1, &g_linear);
+  c->Draw(3, 0);
+  ID3D11ShaderResourceView* none = nullptr;
+  c->PSSetShaderResources(0, 1, &none);
+}
+
+// A scaled original for PC SETTINGS, or a full-size graded copy on demand for a capture.
+ID3D11Texture2D* copy_last(u32 w, u32 h, ID3D11PixelShader* ps) {
+  D3D11_TEXTURE2D_DESC td{};
+  g_last->GetDesc(&td);
+  td.Width = w;
+  td.Height = h;
+  ID3D11Texture2D* tex = nullptr;
+  ID3D11RenderTargetView* rtv = nullptr;
+  ID3D11ShaderResourceView* src = nullptr;
+  HRESULT hr = g_dev.dev->CreateTexture2D(&td, nullptr, &tex);
+  if (SUCCEEDED(hr)) hr = g_dev.dev->CreateRenderTargetView(tex, nullptr, &rtv);
+  if (SUCCEEDED(hr)) hr = g_dev.dev->CreateShaderResourceView(g_last, nullptr, &src);
+  if (SUCCEEDED(hr)) {
+    blit(src, rtv, {0, 0, float(w), float(h), 0, 1}, ps);
+    g_dev.ctx->OMSetRenderTargets(0, nullptr, nullptr);
+    src->Release();
+  } else {
+    report_failure("frame copy", hr);
+    if (tex) tex->Release();
+    tex = nullptr;
+  }
+  if (rtv) rtv->Release();
+  return tex;
+}
+
+void save_preview() {
+  if (!g_scissor) {
+    D3D11_RASTERIZER_DESC rs{};
+    rs.FillMode = D3D11_FILL_SOLID;
+    rs.CullMode = D3D11_CULL_NONE;
+    rs.DepthClipEnable = TRUE;
+    rs.ScissorEnable = TRUE;
+    if (HRESULT hr = g_dev.dev->CreateRasterizerState(&rs, &g_scissor); FAILED(hr)) {
+      report_failure("preview scissor", hr);
+      return;
+    }
+  }
+  if (auto* tex = copy_last(640, 360, g_plain_ps)) {
+    if (HRESULT hr = g_dev.dev->CreateShaderResourceView(tex, nullptr, &g_preview); FAILED(hr))
+      report_failure("preview view", hr);
+    tex->Release();
+  }
+}
+
+}  // namespace
+
 void present_texture(ID3D11ShaderResourceView* srv, u32 src_w, u32 src_h) {
   auto* c = g_dev.ctx;
+  update_grade();
+  auto* ps = g_grade_ps ? g_grade_ps : g_plain_ps;
+  // Freeze the previous frame before it can be overwritten or resized.
+  bool settings_open = false;
+  bool screen = g_dev.swap && ui::screen_up(&settings_open);
+  static bool preview_attempted = false;
+  if (settings_open && g_last && !preview_attempted) {
+    preview_attempted = true;
+    save_preview();
+  } else if (!settings_open && preview_attempted) {
+    preview_attempted = false;
+    if (g_preview) g_preview->Release();
+    g_preview = nullptr;
+  }
   // Keep a copy for captures (same size as the source).
   if (!g_last || g_last_w != src_w || g_last_h != src_h) {
     if (g_last) g_last->Release();
@@ -404,7 +543,7 @@ void present_texture(ID3D11ShaderResourceView* srv, u32 src_w, u32 src_h) {
     td.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
     td.SampleDesc.Count = 1;
     td.Usage = D3D11_USAGE_DEFAULT;
-    td.BindFlags = D3D11_BIND_RENDER_TARGET;
+    td.BindFlags = D3D11_BIND_RENDER_TARGET | D3D11_BIND_SHADER_RESOURCE;
     if (HRESULT hr = g_dev.dev->CreateTexture2D(&td, nullptr, &g_last); FAILED(hr)) {
       report_failure("presentation copy texture", hr);
       g_last = nullptr;
@@ -413,29 +552,14 @@ void present_texture(ID3D11ShaderResourceView* srv, u32 src_w, u32 src_h) {
     g_last_w = src_w;
     g_last_h = src_h;
   }
-  auto draw_to = [&](ID3D11RenderTargetView* rtv, u32 w, u32 h, const D3D11_VIEWPORT* fit = nullptr) {
-    D3D11_VIEWPORT vp = fit ? *fit : D3D11_VIEWPORT{0, 0, float(w), float(h), 0, 1};
-    c->OMSetRenderTargets(1, &rtv, nullptr);
-    c->OMSetBlendState(nullptr, nullptr, 0xffffffff);
-    c->OMSetDepthStencilState(nullptr, 0);
-    c->RSSetState(nullptr);
-    c->RSSetViewports(1, &vp);
-    c->IASetInputLayout(nullptr);
-    c->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
-    c->VSSetShader(g_blit_vs, nullptr, 0);
-    c->PSSetShader(g_blit_ps, nullptr, 0);
-    c->PSSetShaderResources(0, 1, &srv);
-    c->PSSetSamplers(0, 1, &g_linear);
-    c->Draw(3, 0);
-    ID3D11ShaderResourceView* none = nullptr;
-    c->PSSetShaderResources(0, 1, &none);
-  };
   ID3D11RenderTargetView* last_rtv = nullptr;
   if (HRESULT hr = g_dev.dev->CreateRenderTargetView(g_last, nullptr, &last_rtv); FAILED(hr) || !last_rtv) {
     report_failure("presentation render target view", hr);
+    g_last->Release();
+    g_last = nullptr;
     return;
   }
-  draw_to(last_rtv, src_w, src_h);
+  blit(srv, last_rtv, {0, 0, float(src_w), float(src_h), 0, 1}, g_plain_ps);
   last_rtv->Release();
   if (g_dev.swap) {
     update_exclusive();
@@ -447,13 +571,25 @@ void present_texture(ID3D11ShaderResourceView* srv, u32 src_w, u32 src_h) {
     D3D11_VIEWPORT fit{std::floor((float(g_dev.width) - vw) / 2), std::floor((float(g_dev.height) - vh) / 2), vw, vh, 0, 1};
     const float black[4] = {0, 0, 0, 1};
     c->ClearRenderTargetView(g_dev.backbuffer_rtv, black);
-    draw_to(g_dev.backbuffer_rtv, g_dev.width, g_dev.height, &fit);
-    if (ui::screen_up()) {  // PC SETTINGS or a system dialog over the game's frame, at the window's resolution
+    blit(srv, g_dev.backbuffer_rtv, fit, ps);
+    if (screen) {  // PC SETTINGS or a system dialog over the game's frame, at the window's resolution
       ID3D11Texture2D* bb = nullptr;
       g_dev.swap->GetBuffer(0, __uuidof(ID3D11Texture2D), reinterpret_cast<void**>(&bb));
       if (bb) {
         c->OMSetRenderTargets(0, nullptr, nullptr);
-        ui::render(g_dev.dev, c, bb, g_dev.width, g_dev.height);
+        ui::GradePreview p;
+        ui::render(g_dev.dev, c, bb, g_dev.width, g_dev.height, g_preview ? &p : nullptr);
+        if (p.w > 2 && p.h > 0) {
+          // Both draws map the whole picture to the same viewport. Leave a thin divider.
+          D3D11_VIEWPORT vp{float(p.x), float(p.y), float(p.w), float(p.h), 0, 1};
+          int mid = p.x + p.w / 2;
+          D3D11_RECT left{p.x, p.y, mid, p.y + p.h};
+          D3D11_RECT right{mid + 1, p.y, p.x + p.w, p.y + p.h};
+          blit(g_preview, g_dev.backbuffer_rtv, vp, g_plain_ps, &left);
+          blit(g_preview, g_dev.backbuffer_rtv, vp, ps, &right);
+          c->RSSetState(nullptr);
+          c->OMSetRenderTargets(0, nullptr, nullptr);
+        }
         if (!g_ui_copy || g_ui_w != g_dev.width || g_ui_h != g_dev.height) {
           if (g_ui_copy) g_ui_copy->Release();
           g_ui_copy = nullptr;
@@ -473,7 +609,13 @@ void present_texture(ID3D11ShaderResourceView* srv, u32 src_w, u32 src_h) {
   }
 }
 
-bool read_back_last_frame(std::vector<u8>& rgba, u32& w, u32& h) { return read_back_texture(g_last, rgba, w, h); }
+bool read_back_last_frame(std::vector<u8>& rgba, u32& w, u32& h) {
+  if (!g_last || !g_grade_ps) return read_back_texture(g_last, rgba, w, h);
+  auto* graded = copy_last(g_last_w, g_last_h, g_grade_ps);
+  bool ok = read_back_texture(graded, rgba, w, h);
+  if (graded) graded->Release();
+  return ok;
+}
 
 struct PendingCapture {
   ID3D11Texture2D* staging = nullptr;
@@ -497,7 +639,17 @@ void begin_capture(u32 index) {
     report_failure("capture staging texture", hr);
     return;
   }
-  g_dev.ctx->CopyResource(c.staging, src);
+  if (src == g_last && g_grade_ps) {
+    auto* graded = copy_last(td.Width, td.Height, g_grade_ps);
+    if (!graded) {
+      c.staging->Release();
+      return;
+    }
+    g_dev.ctx->CopyResource(c.staging, graded);
+    graded->Release();
+  } else {
+    g_dev.ctx->CopyResource(c.staging, src);
+  }
   c.index = index;
   c.w = td.Width;
   c.h = td.Height;

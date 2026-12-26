@@ -21,7 +21,8 @@ struct Config {
   std::string priority;             // process priority class: "" (normal), "above-normal", "high"
   std::string pacing = "auto";      // emulated vblank source (gpu/display.h): auto | display | clock
   int render_scale = 0;             // percent; 0 = the settings file's (development override --render-scale)
-  std::string grade = "off";        // colour grade on the finished picture: off | horizon | ember | clarity (--grade)
+  // After startup the window thread owns both values. The renderer reads them through settings::take_grade_change.
+  std::string grade = "off";        // off | horizon | ember | clarity (--grade)
   int grade_strength = 100;         // percent of the grade's full effect (--grade-strength)
   std::atomic<bool> pad_background{true};  // controllers drive the game while another window has the focus ([gamepad] background)
   std::vector<std::string> pad_ignore;     // controllers not read: lower-case parts of their names ([gamepad] ignore); set at startup

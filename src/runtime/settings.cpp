@@ -1,6 +1,7 @@
 #include "runtime/settings.h"
 
 #include <algorithm>
+#include <atomic>
 #include <mutex>
 
 #include "common/ini.h"
@@ -15,7 +16,8 @@ namespace {
 
 using acfa::settings::Mode;
 
-std::mutex g_mu;  // g_display, g_game and the file; never held while calling into the window
+std::mutex g_mu;  // g_display, g_game, the live grade and the file; never held while calling into the window
+std::atomic<bool> g_grade_changed{true};
 std::string g_file;
 acfa::settings::Display g_display;
 acfa::settings::Game g_game;
@@ -152,6 +154,37 @@ void set_render_scale(int percent) {
     update_file([&](acfa::Ini& ini) { ini.set("display", "render_scale", std::to_string(percent)); });
   }
   LOG_I("settings", "render scale %d%%", percent);
+}
+
+void set_grade(const std::string& name) {
+  if (!acfa::settings::grade_known(name)) return;
+  {
+    std::lock_guard lk(g_mu);
+    cfg().grade = g_display.grade = name;
+    update_file([&](acfa::Ini& ini) { ini.set("display", "grade", name); });
+    g_grade_changed = true;
+  }
+  LOG_I("settings", "colour grade %s", name.c_str());
+}
+
+void set_grade_strength(int percent) {
+  percent = std::clamp(percent, 0, 100);
+  {
+    std::lock_guard lk(g_mu);
+    cfg().grade_strength = g_display.grade_strength = percent;
+    update_file([&](acfa::Ini& ini) { ini.set("display", "grade_strength", std::to_string(percent)); });
+    g_grade_changed = true;
+  }
+  LOG_I("settings", "grade strength %d%%", percent);
+}
+
+bool take_grade_change(std::string& name, int& percent) {
+  if (!g_grade_changed.load()) return false;
+  std::lock_guard lk(g_mu);
+  name = cfg().grade;
+  percent = cfg().grade_strength;
+  g_grade_changed = false;
+  return true;
 }
 
 void set_monitor(const std::string& device) {

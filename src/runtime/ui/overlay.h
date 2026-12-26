@@ -40,8 +40,9 @@ struct DialogHit {
 // What is under client pixel (x, y) of the window (window thread).
 DialogHit dialog_hit(const DialogView& v, int x, int y);
 
-// Something of the port's own is on screen (PC SETTINGS or a system dialog): drawn over the frame.
-bool screen_up();
+// PC SETTINGS (including its black closing page) or a system dialog is drawn over the frame.
+// Only the open settings page needs the renderer to keep a preview.
+bool screen_up(bool* settings_open = nullptr);
 
 bool is_open();  // any thread
 // From the SYSTEM menu (the game's install task started): opens the screen; when it closes, the
@@ -67,7 +68,11 @@ PadMode pad_mode();
 // Controller buttons (XInput wButtons) still held from the screen: kept from the game until released.
 u16 pad_suppressed(u32 port, u16 buttons);
 
-// Presenting thread: draws the screen over the back buffer after the game's frame.
-void render(ID3D11Device* dev, ID3D11DeviceContext* ctx, ID3D11Texture2D* backbuffer, u32 w, u32 h);
+// Presenting thread: draws the screen over the game. Pass null without a saved picture.
+// A nonempty rectangle asks the renderer to fill it after the page, in back buffer pixels.
+struct GradePreview {
+  int x = 0, y = 0, w = 0, h = 0;
+};
+void render(ID3D11Device* dev, ID3D11DeviceContext* ctx, ID3D11Texture2D* backbuffer, u32 w, u32 h, GradePreview* preview);
 
 }  // namespace rt::ui
