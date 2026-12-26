@@ -166,6 +166,10 @@ if(ACFA_GEN_SRC)
     target_include_directories(acfa BEFORE PRIVATE ${CMAKE_SOURCE_DIR}/src/runtime/linux/include)
     target_link_libraries(acfa PRIVATE acfa_ppu_gen acfa_spu_gen acfa_spu acfa_ppu acfa_common PkgConfig::ACFA_HOST pthread)
     target_link_options(acfa PRIVATE ${ACFA_GAME_LINK_FLAGS})
+    # Online play's rooms, connections and transport: several endpoints in one process (tests/online_test.cpp).
+    add_executable(acfa-online-test EXCLUDE_FROM_ALL tests/online_test.cpp src/runtime/online/online.cpp)
+    target_include_directories(acfa-online-test PRIVATE ${CMAKE_SOURCE_DIR}/src)
+    target_link_libraries(acfa-online-test PRIVATE pthread)
     # The bindings' controller layer against hand-worked pad words (tests/bindings_test.cpp).
     add_executable(acfa-bindings-test EXCLUDE_FROM_ALL tests/bindings_test.cpp src/runtime/bindings.cpp)
     target_include_directories(acfa-bindings-test BEFORE PRIVATE ${CMAKE_SOURCE_DIR}/src/runtime/linux/include)
