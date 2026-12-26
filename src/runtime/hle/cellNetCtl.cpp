@@ -2,6 +2,9 @@
 // interface: the connection state is permanently "disconnected", the network start dialog
 // finishes immediately with "not connected", and update checks report an error rather than a
 // fabricated "no update available".
+#include <cstdlib>
+#include <cstring>
+
 #include "runtime/hle.h"
 #include "runtime/sysutil.h"
 
@@ -25,6 +28,12 @@ constexpr s32 CELL_GAMEUPDATE_ERROR_INVALID_ADDR = s32(0x8002cc03);
 constexpr u64 kNetStartLoaded = 0x0801, kNetStartFinished = 0x0802, kNetStartUnloaded = 0x0803;
 constexpr s32 kGameUpdateStatusError = 3, kGameUpdateStatusFinished = 5;
 constexpr int kHandlerMax = 3;
+
+// PROBE (branch netplay, not for release): see sceNp.cpp.
+bool probe() {
+  static const bool on = std::getenv("ACFA_ONLINE_PROBE") != nullptr;
+  return on;
+}
 
 std::mutex g_mu;
 bool g_init = false, g_update_init = false;
@@ -51,7 +60,7 @@ s32 cellNetCtlGetState(Ptr<bes32> state) {
   std::lock_guard lk(g_mu);
   if (!g_init) return CELL_NET_CTL_ERROR_NOT_INITIALIZED;
   if (!state) return CELL_NET_CTL_ERROR_INVALID_ADDR;
-  *state = 0;  // CELL_NET_CTL_STATE_Disconnected
+  *state = probe() ? 3 : 0;  // CELL_NET_CTL_STATE_IPObtained / Disconnected
   return CELL_OK;
 }
 s32 cellNetCtlAddHandler(u32 func, u32 arg, Ptr<bes32> hid) {
@@ -80,6 +89,20 @@ s32 cellNetCtlGetInfo(s32 code, Ptr<be32> info) {
   }
   if (!info) return CELL_NET_CTL_ERROR_INVALID_ADDR;
   if (code < 1 || code > 26) return CELL_NET_CTL_ERROR_INVALID_CODE;
+  if (probe()) {
+    LOG_I("netctl", "PROBE cellNetCtlGetInfo(code %d)", code);
+    std::memset(ppu::mem() + info.addr, 0, 16);
+    switch (code) {
+      case 3: *info = 1500; break;
+      case 4: *info = 1; break;
+      case 16: std::memcpy(ppu::mem() + info.addr, "10.0.0.2", 9); break;
+      case 17: std::memcpy(ppu::mem() + info.addr, "255.255.255.0", 14); break;
+      case 18: case 19: std::memcpy(ppu::mem() + info.addr, "10.0.0.1", 9); break;
+      case 26: *info = 2; break;
+      default: break;
+    }
+    return CELL_OK;
+  }
   switch (code) {
     case 1: *info = 0; return CELL_OK;  // DEVICE: wired
     case 4: *info = 0; return CELL_OK;  // LINK: disconnected
@@ -87,8 +110,10 @@ s32 cellNetCtlGetInfo(s32 code, Ptr<be32> info) {
   }
 }
 
+// type: 0 the network, 1 PlayStation Network; cid is unused (the game passes type 0, cid -1:
+// run of 2026-12-25).
 struct NetStartDialogParam {
-  be32 size, cid, type;
+  be32 size, type, cid;
 };
 struct NetStartDialogResult {
   be32 size;
@@ -114,7 +139,7 @@ s32 cellNetCtlNetStartDialogUnloadAsync(Ptr<NetStartDialogResult> result) {
   }
   if (!result) return CELL_NET_CTL_ERROR_INVALID_ADDR;
   if (u32(result->size) != 8) return CELL_NET_CTL_ERROR_INVALID_SIZE;
-  result->result = CELL_NET_CTL_ERROR_NET_NOT_CONNECTED;
+  result->result = probe() ? 0 : CELL_NET_CTL_ERROR_NET_NOT_CONNECTED;
   sysutil::post_event(kNetStartUnloaded, 0);
   return CELL_OK;
 }
@@ -132,6 +157,10 @@ s32 cellGameUpdateCheckStartAsync(u32 param, u32 cb, u32 userdata) {
     if (!g_update_init) return CELL_GAMEUPDATE_ERROR_NOT_INITIALIZED;
   }
   if (!param || !cb) return CELL_GAMEUPDATE_ERROR_INVALID_ADDR;
+  if (probe()) {
+    sysutil::post_callback([cb, userdata](ppu::Context& ctx) { hle::call_guest(ctx, cb, {u64(0) /* NO_UPDATE */, u64(CELL_OK), userdata}); });
+    return CELL_OK;
+  }
   LOG_W("netctl", "game update check: no network available; reporting an error to the game");
   sysutil::post_callback([cb, userdata](ppu::Context& ctx) {
     hle::call_guest(ctx, cb, {u64(kGameUpdateStatusError), u64(s64(CELL_NET_CTL_ERROR_NET_NOT_CONNECTED)), userdata});

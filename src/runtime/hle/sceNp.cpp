@@ -2,6 +2,7 @@
 // initializes and its local objects (callbacks, handlers, contexts) work, the manager status is
 // permanently OFFLINE, and every operation that needs the network fails with the error the
 // library reports when the user is not signed in.
+#include <cstdlib>
 #include <cstring>
 
 #include "runtime/hle.h"
@@ -61,6 +62,12 @@ s32 offline(const char* fn, s32 err) {
   }
   return err;
 }
+// PROBE (branch netplay, not for release): ACFA_ONLINE_PROBE=1 reports a signed-in user so the
+// online menus open and their calls can be traced. Nothing behind it works yet.
+bool probe() {
+  static const bool on = std::getenv("ACFA_ONLINE_PROBE") != nullptr;
+  return on;
+}
 bool np_init() {
   std::lock_guard lk(g_mu);
   return g_init;
@@ -89,7 +96,7 @@ s32 sceNpTerm() {
 s32 sceNpManagerGetStatus(Ptr<bes32> status) {
   if (!np_init()) return SCE_NP_ERROR_NOT_INITIALIZED;
   if (!status) return SCE_NP_ERROR_INVALID_ARGUMENT;
-  *status = SCE_NP_MANAGER_STATUS_OFFLINE;
+  *status = probe() ? 3 /* ONLINE */ : SCE_NP_MANAGER_STATUS_OFFLINE;
   return CELL_OK;
 }
 s32 sceNpManagerRegisterCallback(u32 cb, u32 arg) {
@@ -109,6 +116,21 @@ s32 sceNpManagerUnregisterCallback() {
 s32 manager_query(const char* fn, u32 out, u32 out2 = 1) {
   if (!np_init()) return SCE_NP_ERROR_NOT_INITIALIZED;
   if (!out || !out2) return SCE_NP_ERROR_INVALID_ARGUMENT;
+  if (probe()) {
+    const std::string f = fn;
+    if (f == "sceNpManagerGetNpId") {
+      std::memset(ppu::mem() + out, 0, 36);
+      std::memcpy(ppu::mem() + out, "ProbePilot", 10);
+    } else if (f == "sceNpManagerGetOnlineName") {
+      std::memset(ppu::mem() + out, 0, 52);
+      std::memcpy(ppu::mem() + out, "ProbePilot", 10);
+    } else if (f == "sceNpManagerGetAvatarUrl") {
+      std::memset(ppu::mem() + out, 0, 128);
+    } else {
+      std::memset(ppu::mem() + out, 0, 8);
+    }
+    return CELL_OK;
+  }
   return offline(fn, SCE_NP_ERROR_OFFLINE);
 }
 s32 sceNpManagerGetNpId(u32 npid) { return manager_query("sceNpManagerGetNpId", npid); }
