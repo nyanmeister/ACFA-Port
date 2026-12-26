@@ -47,7 +47,8 @@ ID3D11RenderTargetView* g_mission_rtv = nullptr;
 bool g_mission_dirty = false;
 ID3D11ShaderResourceView* g_preview = nullptr;
 ID3D11RasterizerState* g_scissor = nullptr;
-ID3D11Texture2D* g_ui_copy = nullptr;  // the composed back buffer while PC SETTINGS is open (captures)
+ID3D11Texture2D* g_ui_copy = nullptr;  // the composed back buffer with the overlay (captures)
+bool g_have_ui_copy = false;
 u32 g_ui_w = 0, g_ui_h = 0;
 // Exclusive fullscreen: requested by any thread, carried out on the presenting thread.
 std::atomic<int> g_excl_request{-1};  // -1 none, 0 leave, 1 enter
@@ -593,7 +594,8 @@ void save_mission_preview() {
   }
 }
 
-void present_texture(ID3D11ShaderResourceView* srv, u32 src_w, u32 src_h) {
+void present_texture(ID3D11ShaderResourceView* srv, u32 src_w, u32 src_h, const game::Guides& guides) {
+  g_have_ui_copy = false;
   auto* c = g_dev.ctx;
   update_grade();
   auto* ps = g_grade_ps ? g_grade_ps : g_plain_ps;
@@ -651,13 +653,13 @@ void present_texture(ID3D11ShaderResourceView* srv, u32 src_w, u32 src_h) {
     const float black[4] = {0, 0, 0, 1};
     c->ClearRenderTargetView(g_dev.backbuffer_rtv, black);
     blit(srv, g_dev.backbuffer_rtv, fit, ps);
-    if (screen) {  // PC SETTINGS or a system dialog over the game's frame, at the window's resolution
+    if (screen || guides.visible()) {
       ID3D11Texture2D* bb = nullptr;
       g_dev.swap->GetBuffer(0, __uuidof(ID3D11Texture2D), reinterpret_cast<void**>(&bb));
       if (bb) {
         c->OMSetRenderTargets(0, nullptr, nullptr);
         ui::GradePreview p;
-        ui::render(g_dev.dev, c, bb, g_dev.width, g_dev.height, g_preview ? &p : nullptr);
+        ui::render(g_dev.dev, c, bb, g_dev.width, g_dev.height, g_preview ? &p : nullptr, guides);
         if (p.w > 2 && p.h > 0) {
           // Both draws map the whole picture to the same viewport. Leave a thin divider.
           D3D11_VIEWPORT vp{float(p.x), float(p.y), float(p.w), float(p.h), 0, 1};
@@ -679,7 +681,10 @@ void present_texture(ID3D11ShaderResourceView* srv, u32 src_w, u32 src_h) {
           td.Usage = D3D11_USAGE_DEFAULT;
           if (SUCCEEDED(g_dev.dev->CreateTexture2D(&td, nullptr, &g_ui_copy))) g_ui_w = g_dev.width, g_ui_h = g_dev.height;
         }
-        if (g_ui_copy) c->CopyResource(g_ui_copy, bb);
+        if (g_ui_copy) {
+          c->CopyResource(g_ui_copy, bb);
+          g_have_ui_copy = true;
+        }
         bb->Release();
       }
     }
@@ -704,8 +709,7 @@ struct PendingCapture {
 std::vector<PendingCapture> g_captures;
 
 void begin_capture(u32 index) {
-  // While PC SETTINGS is open the capture shows the window as composed (the screen included).
-  ID3D11Texture2D* src = ui::screen_up() && g_ui_copy ? g_ui_copy : g_last;
+  ID3D11Texture2D* src = g_have_ui_copy ? g_ui_copy : g_last;
   if (!src || g_captures.size() >= 8) return;
   D3D11_TEXTURE2D_DESC td{};
   src->GetDesc(&td);

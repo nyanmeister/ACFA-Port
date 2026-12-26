@@ -1,7 +1,11 @@
 #include "runtime/bindings.h"
 
+#ifdef _WIN32
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
+#else
+#include "runtime/linux/virtual_keys.h"
+#endif
 
 #include <algorithm>
 #include <array>
@@ -420,6 +424,28 @@ void reset_defaults(Layer l) {
     parse_section(acfa::Ini::parse(std::string("[keyboard]\n") + acfa::settings::default_keyboard_text()), "keyboard", g_bind);
 }
 
+static bool in_menu_layer(u32 code) {
+  for (const auto& m : g_menu)
+    if (std::find(m.begin(), m.end(), code) != m.end()) return true;
+  return false;
+}
+
+MenuLayout menu_layout(bool controller) {
+  std::lock_guard lk(g_mu);
+  MenuLayout layout;
+  for (size_t c = 0; c < kControlCount; ++c) {
+    if (kControls[c].kind == Kind::Macro) continue;
+    auto& inputs = layout.inputs[control_name(c)];
+    inputs = controller ? g_pad[c] : g_menu[c];
+    if (!controller)
+      for (u32 code : g_bind[c])
+        if (!in_menu_layer(code)) inputs.push_back(code);
+  }
+  layout.sticks[0] = g_lstick_from.load();
+  layout.sticks[1] = g_rstick_from.load();
+  return layout;
+}
+
 PadOut sample(bool deliver, const PadIn* pad, u16* combo) {
   PadOut o;
   if (combo) *combo = 0;
@@ -469,11 +495,6 @@ PadOut sample(bool deliver, const PadIn* pad, u16* combo) {
   };
   auto context_of = [&](u32 code) { return press_of(code).at; };
   held.erase(std::remove_if(held.begin(), held.end(), [&](const Held& h) { return !down(h.code); }), held.end());
-  auto in_menu_layer = [&](u32 code) {
-    for (const auto& m : g_menu)
-      if (std::find(m.begin(), m.end(), code) != m.end()) return true;
-    return false;
-  };
   // Whether input `code` (down) drives control c in the context it was pressed in.
   auto drives = [&](u32 code, size_t c) {
     game::InputContext at = context_of(code);

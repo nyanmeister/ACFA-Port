@@ -190,12 +190,17 @@ if(ACFA_GEN_SRC)
     target_link_libraries(acfa-bindings-test PRIVATE acfa_common PkgConfig::ACFA_HOST)
     add_executable(acfa-pad-setup-test EXCLUDE_FROM_ALL tests/pad_setup_test.cpp src/runtime/pad_setup.cpp)
     target_include_directories(acfa-pad-setup-test PRIVATE ${CMAKE_SOURCE_DIR}/src)
-    add_executable(acfa-pad-combo-test EXCLUDE_FROM_ALL tests/pad_combo_test.cpp)
-    target_include_directories(acfa-pad-combo-test PRIVATE ${CMAKE_SOURCE_DIR}/src)
     add_executable(acfa-menu-walk-test EXCLUDE_FROM_ALL tests/menu_walk_test.cpp)
     target_include_directories(acfa-menu-walk-test PRIVATE ${CMAKE_SOURCE_DIR}/src)
   endif()
 endif()
+
+# Input logic tests also run in a checkout without generated game code.
+add_executable(acfa-pad-combo-test EXCLUDE_FROM_ALL tests/pad_combo_test.cpp)
+target_include_directories(acfa-pad-combo-test PRIVATE ${CMAKE_SOURCE_DIR}/src)
+add_executable(acfa-key-guide-test EXCLUDE_FROM_ALL tests/key_guide_test.cpp
+  src/runtime/key_guide.cpp src/runtime/bindings.cpp src/runtime/pad_setup.cpp)
+target_link_libraries(acfa-key-guide-test PRIVATE acfa_common)
 
 # ---- preparation tool ----
 add_executable(acfa-prep

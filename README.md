@@ -127,9 +127,17 @@ Not on a key until you choose one in PC SETTINGS: 2-stage quick turn left / righ
 In menus:
 - **Mouse:** point and click; right-click goes back; the wheel scrolls; drag sliders. This includes ACSIS (ASSEMBLE, STABILIZER, SHOP, TUNE, DESIGN). The colour editor, the emblem picker, DESIGN's tabs and TUNE's values still use keys.
 - **Keys:** arrows or W A S D move, Enter or Space choose, Escape or Backspace go back. This works on the title screen and in mission briefings too.
-- **PS3 buttons:** the game shows these. Tab = START, Q / E = L1 / R1.
+- **PS3 buttons:** Tab = START, Q / E = L1 / R1.
 
 All keys can be changed in game under **SYSTEM > PC SETTINGS**, which also shows the PS3 button each key presses.
+
+## Key guide
+
+Press **START** (Tab by default) to see the controls for the current menu. The **KEY GUIDE** and the strip at the top right follow the last device you used, even with the guide open. They show keys and mouse buttons, gamepad labels or the button numbers, hats and axes you set up under **CONTROLLERS**. A dash means nothing is bound.
+
+Under **SYSTEM > PC SETTINGS > GAME > KEY GUIDE**, choose **YOUR INPUTS** (the default) or **PS3 BUTTONS** (`key_guide = false` under `[game]` in `settings.ini`). Each guide changes the next time the game fills it. Reopen the panel or change menus to refresh the strip.
+
+This leaves AC TEST’s **START MENU** prompt, **KEY ASSIGN**, tutorial pictures and button pictures inside other game text alone.
 
 ## Settings and saves
 

@@ -72,7 +72,10 @@ const char* const kGame =
     "arena_ai_fixes = true\n"
     "# Skip the intro: the save notice, the rating text, the publisher's and developer's logos and the\n"
     "# opening and title movies pass by themselves, up to the title screen (false: as on the console)\n"
-    "skip_intro = true\n";
+    "skip_intro = true\n"
+    "# Show your inputs in the menu KEY GUIDE and the strip at the top right.\n"
+    "# Set to false for PS3 buttons. Each guide changes the next time the game fills it.\n"
+    "key_guide = true\n";
 
 const char* const kOnline =
     "[online]\n"
@@ -486,6 +489,7 @@ Game read_game(const Ini& ini) {
   Game g;
   g.arena_ai_fixes = truthy(ini.get_or("game", "arena_ai_fixes", g.arena_ai_fixes ? "true" : "false"));
   g.skip_intro = truthy(ini.get_or("game", "skip_intro", g.skip_intro ? "true" : "false"));
+  g.key_guide = truthy(ini.get_or("game", "key_guide", g.key_guide ? "true" : "false"));
   return g;
 }
 
@@ -528,6 +532,7 @@ void write_online(Ini& ini, const Online& o) {
 void write_game(Ini& ini, const Game& g) {
   ini.set("game", "arena_ai_fixes", g.arena_ai_fixes ? "true" : "false");
   ini.set("game", "skip_intro", g.skip_intro ? "true" : "false");
+  ini.set("game", "key_guide", g.key_guide ? "true" : "false");
 }
 
 }  // namespace acfa::settings

@@ -20,6 +20,7 @@
 #include "runtime/config.h"
 #include "runtime/game/menu_mouse.h"
 #include "runtime/input.h"
+#include "runtime/key_guide.h"
 #include "runtime/log.h"
 #include "runtime/settings.h"
 
@@ -38,6 +39,13 @@ struct Pad {
   SDL_Gamepad* gamepad = nullptr;
   std::vector<MenuChange> menu;
   ContextGuard guard;
+  keyguide::Activity activity;
+  RawState signals;
+  std::vector<int> button_axes;
+  std::optional<Setup::Layout> guide;
+  keyguide::PadLabels labels;
+  bool guide_known = true;
+  u32 extras = 0;  // available buttons in PadInput bits
   std::string name;
   XINPUT_GAMEPAD first{};  // the state when it was found
   XINPUT_GAMEPAD last{};
@@ -137,32 +145,95 @@ std::string mapping_for(u32 id, const std::string& guid) {
   return result;
 }
 
+keyguide::PadLabels button_labels(SDL_Gamepad* pad) {
+  using enum keyguide::PadStyle;
+  keyguide::PadLabels labels;
+  switch (SDL_GetGamepadType(pad)) {
+    case SDL_GAMEPAD_TYPE_XBOX360: labels.style = Xbox360; break;
+    case SDL_GAMEPAD_TYPE_PS3: labels.style = PS3; break;
+    case SDL_GAMEPAD_TYPE_PS4: labels.style = PS4; break;
+    case SDL_GAMEPAD_TYPE_PS5: labels.style = PS5; break;
+    case SDL_GAMEPAD_TYPE_NINTENDO_SWITCH_PRO:
+    case SDL_GAMEPAD_TYPE_NINTENDO_SWITCH_JOYCON_LEFT:
+    case SDL_GAMEPAD_TYPE_NINTENDO_SWITCH_JOYCON_RIGHT:
+    case SDL_GAMEPAD_TYPE_NINTENDO_SWITCH_JOYCON_PAIR: labels.style = Switch; break;
+    default: break;
+  }
+  for (size_t i = 0; i < labels.face.size(); ++i) {
+    switch (SDL_GetGamepadButtonLabel(pad, kButtons[i].button)) {
+      case SDL_GAMEPAD_BUTTON_LABEL_A: labels.face[i] = "A"; break;
+      case SDL_GAMEPAD_BUTTON_LABEL_B: labels.face[i] = "B"; break;
+      case SDL_GAMEPAD_BUTTON_LABEL_X: labels.face[i] = "X"; break;
+      case SDL_GAMEPAD_BUTTON_LABEL_Y: labels.face[i] = "Y"; break;
+      case SDL_GAMEPAD_BUTTON_LABEL_CROSS: labels.face[i] = "CROSS"; break;
+      case SDL_GAMEPAD_BUTTON_LABEL_CIRCLE: labels.face[i] = "CIRCLE"; break;
+      case SDL_GAMEPAD_BUTTON_LABEL_SQUARE: labels.face[i] = "SQUARE"; break;
+      case SDL_GAMEPAD_BUTTON_LABEL_TRIANGLE: labels.face[i] = "TRIANGLE"; break;
+      default: break;
+    }
+  }
+  return labels;
+}
+
 // Resolve conflicts once per device. Inherited controls keep SDL's own values.
 void configure_menu(Pad& pad, u32 id, const std::string& guid) {
   pad.menu.clear();
   pad.guard = {};
-  auto it = g_menus.find(guid);
-  if (it == g_menus.end()) return;
-  Setup setup({}, guid, mapping_for(id, guid), it->second);
-  auto menu = setup.menu_layout();
+  pad.activity = {};
+  pad.labels = button_labels(pad.gamepad);
+  pad.button_axes.clear();
   auto* joystick = SDL_GetGamepadJoystick(pad.gamepad);
+  int buttons = SDL_GetNumJoystickButtons(joystick), hats = SDL_GetNumJoystickHats(joystick), axes = SDL_GetNumJoystickAxes(joystick);
+  pad.signals.buttons.resize(std::max(0, buttons));
+  pad.signals.hats.resize(std::max(0, hats));
+  // Axes bound to buttons don't appear in the filtered stick/trigger sample.
+  auto watch_axis = [&](int axis) {
+    if (axis >= 0 && axis < axes && std::ranges::find(pad.button_axes, axis) == pad.button_axes.end())
+      pad.button_axes.push_back(axis);
+  };
+  int count = 0;
+  auto** list = SDL_GetGamepadBindings(pad.gamepad, &count);
+  for (int i = 0; i < count; ++i)
+    if (list[i]->input_type == SDL_GAMEPAD_BINDTYPE_AXIS && list[i]->output_type == SDL_GAMEPAD_BINDTYPE_BUTTON)
+      watch_axis(list[i]->input.axis.axis);
+  SDL_free(list);
+  pad.guide.reset();
+  pad.guide_known = buttons >= 0 && hats >= 0 && axes >= 0;
+  auto it = g_menus.find(guid);
+  if (it == g_menus.end() && !g_mappings.contains(guid)) return;
+  Setup setup({}, guid, mapping_for(id, guid), it == g_menus.end() ? "" : it->second);
+  pad.guide_known = pad.guide_known && setup.done();
+  auto menu = setup.menu_layout();
   for (int i = 0; i < Setup::count; ++i) {
     auto& a = menu[i];
     bool displaced = setup.mission()[i].assigned() && !a.assigned();
-    if (!setup.has_choice(i) && !displaced) continue;
     // A missing axis reports zero, which can mean half travel or a pressed button.
-    if ((a.kind == Setup::Kind::Button && a.index >= SDL_GetNumJoystickButtons(joystick)) ||
-        (a.kind == Setup::Kind::Hat && a.index >= SDL_GetNumJoystickHats(joystick)) ||
-        ((a.kind == Setup::Kind::Full || a.kind == Setup::Kind::Half) && a.index >= SDL_GetNumJoystickAxes(joystick)))
+    bool axis = a.kind == Setup::Kind::Full || a.kind == Setup::Kind::Half;
+    if ((a.kind == Setup::Kind::Button && a.index >= buttons) || (a.kind == Setup::Kind::Hat && a.index >= hats) ||
+        (axis && a.index >= axes))
       a = {};
+    if (!setup.has_choice(i) && !displaced) continue;
     WORD button = 0;
     for (const auto& b : kButtons) {
       if (Setup::input_for_field(SDL_GetGamepadStringForButton(b.button)) != Setup::input(i)) continue;
       button = b.xinput;
       break;
     }
+    if (button && axis && a.assigned()) watch_axis(a.index);
     pad.menu.push_back({i, a, button});
   }
+  pad.guide = menu;
+}
+
+void note_activity(Pad& pad, u32 id, const XINPUT_GAMEPAD& state) {
+  auto* joystick = SDL_GetGamepadJoystick(pad.gamepad);
+  auto& s = pad.signals;
+  for (size_t i = 0; i < s.buttons.size(); ++i) s.buttons[i] = SDL_GetJoystickButton(joystick, int(i));
+  for (size_t i = 0; i < s.hats.size(); ++i) s.hats[i] = SDL_GetJoystickHat(joystick, int(i));
+  s.axes = {state.sThumbLX, state.sThumbLY, state.sThumbRX, state.sThumbRY,
+            s16(state.bLeftTrigger * 128), s16(state.bRightTrigger * 128)};
+  for (int i : pad.button_axes) s.axes.push_back(SDL_GetJoystickAxis(joystick, i));
+  pad.activity.sample(id, s);
 }
 
 Sint16 read_choice(SDL_Joystick* joystick, const MenuChange& change) {
@@ -357,6 +428,8 @@ void update_list() {
     Pad& p = g_pads[id];
     if (g_raw && SDL_GetJoystickID(g_raw) == id) g_signals.clear();
     p.gamepad = g;
+    for (auto b : kExtraButtons)
+      if (SDL_GamepadHasButton(g, b.button)) p.extras |= b.extra << bindings::kPadGuide;
     configure_menu(p, id, guid);
     name = SDL_GetGamepadName(g);
     p.name = name ? name : "controller";
@@ -378,6 +451,7 @@ void refresh() {
   g_snap_pads.clear();
   if (!SDL_WasInit(SDL_INIT_GAMEPAD)) return;
   update_list();
+  bool was_menus = g_snap_menus;
   g_snap_menus = !g_menus.empty() && game::input_context() != game::InputContext::Gameplay;
   const bool live = input_has_focus() || cfg().pad_background.load(std::memory_order_relaxed);
   for (auto& [id, p] : g_pads) {
@@ -396,6 +470,10 @@ void refresh() {
     st.dwPacketNumber = p.packet;
     st.Gamepad = s;
     apply_deadzones(st.Gamepad);
+    // Reinterpreting a held input on a context switch isn't a new press.
+    if (!p.menu.empty() && was_menus != g_snap_menus) p.activity = {};
+    if (live && !input_isolated()) note_activity(p, id, st.Gamepad);
+    else p.activity = {};
     g_snap.push_back(st);
     g_snap_extra.push_back(x);
     g_snap_pads.push_back(&p);
@@ -468,6 +546,16 @@ std::vector<Controller> controllers() {
   }
   SDL_free(ids);
   return result;
+}
+
+bool guide_layout(keyguide::Source& source) {
+  std::lock_guard lk(g_mu);
+  auto it = g_pads.find(source.device);
+  if (it == g_pads.end() || !it->second.guide_known) return false;
+  source.setup = it->second.guide;
+  source.labels = it->second.labels;
+  source.extras = it->second.extras;
+  return true;
 }
 
 std::string current_mapping(u32 id) {

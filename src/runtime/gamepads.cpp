@@ -33,6 +33,8 @@
 #include <tuple>
 #include <vector>
 
+#include "runtime/input.h"
+#include "runtime/key_guide.h"
 #include "runtime/log.h"
 
 namespace rt::pads {
@@ -75,7 +77,22 @@ const Known kKnown[] = {
     {0x0DF2, Model::DualSense, "DualSense Edge"},
 };
 
+struct GuideInput {
+  keyguide::Activity activity;
+  RawState signals;
+
+  void sample(u32 id, const XINPUT_GAMEPAD& pad) {
+    if (input_isolated()) return;
+    signals.buttons.resize(16);
+    for (int i = 0; i < 16; ++i) signals.buttons[i] = (pad.wButtons >> i) & 1;
+    signals.axes = {pad.sThumbLX, pad.sThumbLY, pad.sThumbRX, pad.sThumbRY,
+                    s16(pad.bLeftTrigger * 128), s16(pad.bRightTrigger * 128)};
+    activity.sample(id, signals);
+  }
+};
+
 struct Device {
+  GuideInput guide;
   std::wstring path;
   Model model = Model::DualSense;
   bool bluetooth = false;
@@ -250,6 +267,7 @@ void start_watcher() {
 // ---- the slots ----
 struct Entry {
   u32 id = 0;
+  keyguide::PadStyle style = keyguide::PadStyle::Xbox;
   XINPUT_STATE st{};
   int xindex = -1;      // XInput user index, -1 for a PlayStation controller
   bool active = false;  // its state changed since it was found: someone uses it
@@ -259,6 +277,7 @@ std::mutex g_mu;
 std::vector<Entry> g_snap;
 Clock::time_point g_snap_at{};
 bool g_x_on[4] = {};
+GuideInput g_x_guide[4];
 Clock::time_point g_x_retry[4] = {};
 DWORD g_x_first[4] = {};    // an XInput controller's packet number when it was found
 bool g_x_active[4] = {};    // and whether it changed since
@@ -280,6 +299,7 @@ void refresh() {
     g_x_on[i] = g_xget(i, &e.st) == ERROR_SUCCESS;
     if (g_x_on[i]) {
       if (!was) {
+        g_x_guide[i] = {};
         g_x_first[i] = e.st.dwPacketNumber;
         g_x_active[i] = false;
         LOG_I("pad", "XInput controller %lu connected", (unsigned long)i);
@@ -288,6 +308,7 @@ void refresh() {
       }
       e.active = g_x_active[i];
       apply_deadzones(e.st.Gamepad);
+      g_x_guide[i].sample(e.id, e.st.Gamepad);
       g_snap.push_back(e);
     } else {
       if (was) LOG_I("pad", "XInput controller %lu disconnected", (unsigned long)i);
@@ -301,9 +322,11 @@ void refresh() {
     if (!d->have) continue;
     Entry e;
     e.id = u32(4 + d->order);
+    e.style = d->model == Model::DualShock4 ? keyguide::PadStyle::PS4 : keyguide::PadStyle::PS5;
     e.st.dwPacketNumber = d->packet;
     e.st.Gamepad = d->pad;
     apply_deadzones(e.st.Gamepad);
+    d->guide.sample(e.id, e.st.Gamepad);
     e.active = d->packet >= 2;  // the first report counts 1
     e.name = d->name;
     g_snap.push_back(e);
@@ -381,6 +404,18 @@ std::vector<Controller> controllers() {
     result.push_back({e.id, name, {}, true, false, false});
   }
   return result;
+}
+
+bool guide_layout(keyguide::Source& source) {
+  std::lock_guard lk(g_mu);
+  for (const Entry& e : g_snap) {
+    if (e.id != source.device) continue;
+    source.labels.style = e.style;
+    source.labels.touchpad_back = e.xindex < 0;
+    source.extras = 0;
+    return true;
+  }
+  return false;
 }
 
 bool begin_setup(u32) { return false; }

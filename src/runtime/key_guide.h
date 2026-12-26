@@ -1,0 +1,87 @@
+// Menu guide for fresh presses on one device. Take one Source for the whole panel.
+#pragma once
+#include <array>
+#include <optional>
+#include <span>
+#include <string>
+#include <string_view>
+#include <vector>
+
+#include "runtime/pad_setup.h"
+
+namespace rt::keyguide {
+
+// Font order. The game resolves its confirm/back placeholders before handing over the row.
+enum class Control : u8 {
+  Up, Down, Left, Right, Circle, Cross, Triangle, Square, R1, R2, L1, L2, RightStick, LeftStick, Start, Select, R3, L3
+};
+std::optional<Control> from_glyph(char16_t glyph);
+
+enum class Kind { Key, MouseButton, Wheel, Button, Hat, Axis, Game, Label, Dash };
+struct Icon {
+  Kind kind;
+  int index = 0;       // zero-based joystick number, or mouse 0 left, 1 right, 2 middle, 3/4 extra
+  int direction = 0;   // hat mask (1/2/4/8 clockwise), wheel +1 up/-1 down, axis +/- half or 0 full
+  bool reversed = false;
+  Control control{};   // Game: physical button or stick
+  std::string key{};   // Key: PC SETTINGS name. Label: literal cap text.
+  size_t rank = 0;     // within a row, 0 is the first input for each control
+  bool operator==(const Icon&) const = default;
+};
+
+enum class Mouse { Free, Captured, Off };
+enum class PadStyle { Xbox, Xbox360, PS3, PS4, PS5, Switch };
+struct PadLabels {
+  PadStyle style = PadStyle::Xbox;
+  std::array<std::string_view, 4> face{};  // south, east, west, north, where known
+  bool touchpad_back = false;  // Windows HID reports both Share/Create and touchpad click as Back
+};
+struct Source {
+  u32 device = 0;  // 0 keyboard/mouse, otherwise controller instance id
+  bindings::MenuLayout layout;
+  Mouse mouse = Mouse::Free;
+  // A connected controller with a saved layout uses raw input pictures. An ordinary pad
+  // has only the named bindings. Missing device state leaves layout.inputs empty.
+  std::optional<pads::Setup::Layout> setup;
+  PadLabels labels;
+  u32 extras = ~0u;  // available PadInput bits from Guide on (unknown: keep the row if needed)
+};
+
+// nullopt asks for PS3 names. An empty list is a known unassigned control.
+using Result = std::optional<std::vector<Icon>>;
+Result resolve(Control control, const Source& source);
+Result resolve_row(std::u16string_view glyphs, const Source& source);
+// Ready for drawing, including literal captions, dashes and whole-row fallback.
+std::vector<Icon> display_row(std::u16string_view glyphs, const Source& source);
+
+struct IconSize {
+  float width;
+  size_t rank;
+};
+struct RowSize {
+  std::vector<IconSize> icons;
+  float description = 0;
+};
+struct Placement {
+  std::vector<float> x;  // one left edge per retained icon
+  float text, y;
+};
+enum class Guide { Panel, Strip };
+float panel_opacity(double seconds, double direction);
+std::vector<Placement> layout(Guide guide, std::span<const RowSize> rows);
+
+u32 last_device();
+Source current_source();
+
+void note_keyboard_mouse();
+// One per controller, before the merge. Digital inputs are physical so a hat counts
+// once until centred. Stick and trigger travel is dead-zone filtered, scaled to 32767.
+class Activity {
+ public:
+  void sample(u32 device, const pads::RawState& state);
+
+ private:
+  std::vector<u8> buttons_, hats_, armed_;
+};
+
+}  // namespace rt::keyguide

@@ -9,9 +9,12 @@
 #include <xinput.h>
 
 #include <cstddef>
+#include <optional>
 
 #include "common/bytes.h"
 #include "runtime/pad_setup.h"
+
+namespace rt::keyguide { struct Source; }
 
 namespace rt::pads {
 
@@ -44,6 +47,8 @@ struct LiveInput {
 };
 bool begin_setup(u32 id);
 bool raw_state(RawState& out);
+// Cached by live instance. False for a missing device or a layout we cannot describe.
+bool guide_layout(keyguide::Source& source);
 #ifndef _WIN32
 std::string current_mapping(u32 id);
 std::string current_menu(u32 id);

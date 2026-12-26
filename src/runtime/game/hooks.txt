@@ -24,6 +24,8 @@
 0x00068d90 menu_pads               # pad manager update (r3 manager, f1 dt): menu key repeat in missions
 0x002d9248 menu_dispatch           # dialog manager: a key message to its top dialog (stops the menu mouse probe)
 0x002d9008 menu_dispatch_sys       # the system dialog manager's (same)
+0x00337670 key_guide_row           # KEY GUIDE panel or strip: set one pair of button pictures and action text
+0x00336cc8 key_guide_open          # KEY GUIDE panel: drawn once per frame while open
 0x0044cee8 intro_notice            # boot: the save notice scene's update (r3 scene, state +32): skip intro (intro_skip.cpp)
 0x0044dc80 intro_first_logo        # boot: "notice finished" handler that queues the first logo (r3 TitleScene)
 0x0044d7d8 intro_enter             # boot: TitleScene's enter (queues the notice scene with a fade in)

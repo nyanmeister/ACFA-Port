@@ -17,6 +17,7 @@
 #include "runtime/gpu/input_hooks.h"
 #include "runtime/gpu/menu_cursor.h"
 #include "runtime/input.h"
+#include "runtime/key_guide.h"
 #include "runtime/log.h"
 #include "runtime/settings.h"
 #include "runtime/sysdialog.h"
@@ -343,6 +344,7 @@ LRESULT CALLBACK wndproc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
     case WM_MBUTTONUP:
     case WM_XBUTTONUP: {
       bool down = msg == WM_LBUTTONDOWN || msg == WM_RBUTTONDOWN || msg == WM_MBUTTONDOWN || msg == WM_XBUTTONDOWN;
+      if (down && !input_isolated()) keyguide::note_keyboard_mouse();
       int button = msg == WM_LBUTTONDOWN || msg == WM_LBUTTONUP   ? 0
                    : msg == WM_RBUTTONDOWN || msg == WM_RBUTTONUP ? 1
                    : msg == WM_MBUTTONDOWN || msg == WM_MBUTTONUP ? 2
@@ -377,6 +379,7 @@ LRESULT CALLBACK wndproc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
       break;
     }
     case WM_MOUSEWHEEL:
+      if (!input_isolated()) keyguide::note_keyboard_mouse();
       if (dialog) {
         sysdlg::on_wheel(GET_WHEEL_DELTA_WPARAM(wp));
         return 0;
@@ -411,6 +414,7 @@ LRESULT CALLBACK wndproc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
     case WM_KEYDOWN:
     case WM_SYSKEYDOWN: {
       bool repeat = lp & (1 << 30);
+      if (!repeat && !input_isolated()) keyguide::note_keyboard_mouse();
       if (!input_isolated() && game::ac_test_key(repeat)) return 0;
       if (wp == VK_F2) {
         if (!repeat && !dialog && !input_isolated()) ui::request_settings();

@@ -75,6 +75,7 @@ struct Game {
   // movies) passes without the player, up to the title screen (runtime game/intro_skip.h); on by
   // default (asked 2026-12-25).
   bool skip_intro = true;
+  bool key_guide = true;  // menu guides show the inputs of the last device used
 };
 Game read_game(const Ini& ini);
 void write_game(Ini& ini, const Game& g);

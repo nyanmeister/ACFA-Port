@@ -10,6 +10,7 @@
 #include <vector>
 
 #include "common/bytes.h"
+#include "runtime/game/key_guide.h"
 
 struct ID3D11Device;
 struct ID3D11DeviceContext;
@@ -76,6 +77,7 @@ u16 pad_suppressed(u32 port, u16 buttons);
 struct GradePreview {
   int x = 0, y = 0, w = 0, h = 0;
 };
-void render(ID3D11Device* dev, ID3D11DeviceContext* ctx, ID3D11Texture2D* backbuffer, u32 w, u32 h, GradePreview* preview);
+void render(ID3D11Device* dev, ID3D11DeviceContext* ctx, ID3D11Texture2D* backbuffer, u32 w, u32 h,
+            GradePreview* preview, const game::Guides& guides);
 
 }  // namespace rt::ui

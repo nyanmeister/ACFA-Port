@@ -23,6 +23,7 @@
 #include "common/file.h"
 #include "ppu/ppu_recomp.h"
 #include "runtime/config.h"
+#include "runtime/game/key_guide.h"
 #include "runtime/gpu/gpu_timing.h"
 #include "runtime/gpu/submit.h"
 #include "runtime/gpu/d3d11_device.h"
@@ -2402,13 +2403,14 @@ void present_memory(const DisplayBuffer& b) {
       dst[4 * x + 3] = 0xff;
     }
   }
-  gpu::rec().call([tex = g_mem_tex, srv = g_mem_srv, w = b.width, h = b.height, px = std::move(px)](ID3D11DeviceContext* c) {
+  gpu::rec().call([tex = g_mem_tex, srv = g_mem_srv, w = b.width, h = b.height,
+                   px = std::move(px), guides = game::guides_for_frame()](ID3D11DeviceContext* c) {
     D3D11_MAPPED_SUBRESOURCE ms{};
     if (SUCCEEDED(c->Map(tex, 0, D3D11_MAP_WRITE_DISCARD, 0, &ms))) {
       for (u32 y = 0; y < h; ++y) std::memcpy(static_cast<u8*>(ms.pData) + size_t(y) * ms.RowPitch, px.data() + size_t(y) * w * 4, size_t(w) * 4);
       c->Unmap(tex, 0);
     }
-    gpu::present_texture(srv, w, h);
+    gpu::present_texture(srv, w, h, guides);
   });
 }
 
@@ -2731,7 +2733,9 @@ void present_buffer(u32 id, const DisplayBuffer& b) {
   if (s && !s->depth) {
     ID3D11RenderTargetView* none = nullptr;
     gpu::rec().OMSetRenderTargets(1, &none, nullptr);
-    gpu::rec().call([srv = s->srv, w = s->width, h = s->height](ID3D11DeviceContext*) { gpu::present_texture(srv, w, h); });
+    gpu::rec().call([srv = s->srv, w = s->width, h = s->height, guides = game::guides_for_frame()](ID3D11DeviceContext*) {
+      gpu::present_texture(srv, w, h, guides);
+    });
   } else {
     present_memory(b);
   }

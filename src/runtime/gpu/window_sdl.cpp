@@ -21,6 +21,7 @@
 #include "runtime/gpu/input_hooks.h"
 #include "runtime/gpu/menu_cursor.h"
 #include "runtime/input.h"
+#include "runtime/key_guide.h"
 #include "runtime/linux/x11_guard.h"
 #include "runtime/log.h"
 #include "runtime/settings.h"
@@ -283,6 +284,7 @@ void on_focus(bool focused) {
 }
 
 void on_key(const SDL_KeyboardEvent& e, bool dialog, bool overlay) {
+  if (e.down && !e.repeat && !input_isolated()) keyguide::note_keyboard_mouse();
   if (e.down && !input_isolated() && game::ac_test_key(e.repeat)) return;
   if (e.scancode == SDL_SCANCODE_F2) {
     if (e.down && !e.repeat && !dialog && !input_isolated()) ui::request_settings();
@@ -344,6 +346,7 @@ void on_text(const char* utf8) {
 void on_mouse_button(const SDL_MouseButtonEvent& e, bool dialog, bool overlay) {
   const int button = mouse_button(e.button);
   if (button < 0) return;
+  if (e.down && !input_isolated()) keyguide::note_keyboard_mouse();
   if (g_mouse_captured) input_mouse_raw(0, 0, 0, raw_button_flag(button, e.down), 0);
   const float scale = pixel_density();
   const int x = int(e.x * scale), y = int(e.y * scale);
@@ -399,6 +402,7 @@ void on_wheel(const SDL_MouseWheelEvent& e, bool dialog, bool overlay) {
   int delta = int(rest);
   rest -= float(delta);
   if (!delta) return;
+  if (!input_isolated()) keyguide::note_keyboard_mouse();
   if (g_mouse_captured) input_mouse_raw(0, 0, 0, kRawWheel, u16(s16(delta)));
   if (dialog) {
     sysdlg::on_wheel(delta);

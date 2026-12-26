@@ -14,8 +14,10 @@
 // PS3's controller does not have (back paddles, Guide, ...) can be bound like any other. The
 // sticks and triggers pass through after each controller's dead zones.
 #pragma once
+#include <map>
 #include <span>
 #include <string>
+#include <string_view>
 #include <vector>
 
 #include "common/bytes.h"
@@ -101,6 +103,14 @@ enum class Layer { Game, Menu, Pad };
 std::vector<u32> get(size_t c, Layer l = Layer::Game);
 void set(size_t c, const std::vector<u32>& codes, Layer l = Layer::Game);
 void reset_defaults(Layer l);     // that layer's bindings (mouse settings stay)
+
+// One snapshot of the inputs for fresh presses in menus. Names refer to the static control
+// table. Empty lists are meaningful, including for controls absent from the settings file.
+struct MenuLayout {
+  std::map<std::string_view, std::vector<u32>> inputs;
+  int sticks[2] = {0, 1};  // source of left and right stick: 0 left, 1 right, -1 disabled
+};
+MenuLayout menu_layout(bool controller);
 
 u32 key_code(const std::string& name);  // keyboard or mouse input name as in the file -> code (0 if unknown)
 u32 pad_code(const std::string& name);  // controller input name ("A", "Paddle1", ...) -> code (0 if unknown)

@@ -34,6 +34,7 @@
 #include "runtime/gpu/display.h"
 #include "runtime/gpu/window.h"
 #include "runtime/input.h"
+#include "runtime/key_guide.h"
 #include "runtime/log.h"
 #include "runtime/online/session.h"
 #include "runtime/settings.h"
@@ -48,7 +49,7 @@ using Clock = std::chrono::steady_clock;
 // Rows rebuilt from the live settings after every change.
 enum class Kind { Choice, Action, Slider, Binding, Buttons };
 enum Id { kFps, kMode, kMonitor, kWindow, kFsResolution, kFsRefresh, kRenderScale, kGrade, kGradeStrength,
-          kMouseMode, kSensitivityX, kSensitivityY, kInvertX, kInvertY, kArenaFixes, kSkipIntro, kPadBackground, kBind, kButtons,
+          kMouseMode, kSensitivityX, kSensitivityY, kInvertX, kInvertY, kArenaFixes, kSkipIntro, kKeyGuide, kPadBackground, kBind, kButtons,
           kOnlinePlay, kPlayerName, kPort, kLocalSearch, kPlayers, kOnlineStatus, kTryTest, kDevice, kSetup, kForget, kZones, kZone, kCombo };
 constexpr const char* kGrades[] = {"off", "horizon", "ember", "clarity"};
 
@@ -361,6 +362,12 @@ std::vector<Row> build_rows(int page) {
     si.index = settings::game().skip_intro ? 1 : 0;
     si.help = "Start at the title screen: no save notice, logos or opening movie (from the next start on)";
     rows.push_back(si);
+    Row& guide = rows.emplace_back();
+    guide.id = kKeyGuide;
+    guide.label = "KEY GUIDE";
+    guide.options = {"YOUR INPUTS", "PS3 BUTTONS"};
+    guide.index = settings::game().key_guide ? 0 : 1;
+    guide.help = "Show the last device you used or PS3 buttons the next time each menu guide opens";
 #ifndef _WIN32  // the Windows controller readers do not look at the focus
     Row pb;
     pb.kind = Kind::Choice;
@@ -929,9 +936,12 @@ void apply_choice(Row& r, int index) {
       break;
     }
     case kArenaFixes:
-    case kSkipIntro: {
+    case kSkipIntro:
+    case kKeyGuide: {
       acfa::settings::Game g = settings::game();
-      (r.id == kSkipIntro ? g.skip_intro : g.arena_ai_fixes) = index == 1;
+      if (r.id == kKeyGuide) g.key_guide = index == 0;
+      else if (r.id == kSkipIntro) g.skip_intro = index == 1;
+      else g.arena_ai_fixes = index == 1;
       settings::set_game(g);
       break;
     }
@@ -1672,6 +1682,17 @@ namespace {
 enum class Weight { Normal, SemiBold };
 enum class Align { Leading, Trailing, Center };
 
+struct GuideLine {
+  std::vector<keyguide::Icon> icons;
+  std::string description;
+  bool operator==(const GuideLine&) const = default;
+};
+struct GuideText {
+  std::vector<GuideLine> panel, strip;
+  float panel_opacity = 1;
+  bool operator==(const GuideText&) const = default;
+};
+
 #ifdef _WIN32
 using Font = IDWriteTextFormat;
 #else
@@ -1695,6 +1716,7 @@ struct Gfx {
   cairo_surface_t* image = nullptr;  // premultiplied BGRA, the window's size
   cairo_t* cr = nullptr;
   PangoLayout* layout = nullptr;
+  std::optional<GuideText> cached_guide;  // contents of tex when only the guides are up
   u32 w = 0, h = 0;
   ID3D11Texture2D* tex = nullptr;
   ID3D11ShaderResourceView* srv = nullptr;
@@ -1706,6 +1728,7 @@ struct Gfx {
        *button = nullptr;
   // System dialogs: heading, wrapped text, list rows, dates, on-screen keys.
   Font *dlg_title = nullptr, *body = nullptr, *row = nullptr, *date = nullptr, *key = nullptr;
+  Font *guide = nullptr, *strip = nullptr, *cap = nullptr;
   ID3DDeviceContextState* state = nullptr;
 };
 Gfx g_gfx;
@@ -1810,6 +1833,18 @@ void wtext(const std::wstring& w, Font* f, const Box& b, float g) {
   g_gfx.dc->DrawText(w.c_str(), UINT32(w.size()), f, D2D1::RectF(b.x0, b.y0, b.x1, b.y1), g_gfx.brush, D2D1_DRAW_TEXT_OPTIONS_CLIP);
 }
 
+float text_width(const std::string& s, Font* f) {
+  auto w = wide(s);
+  IDWriteTextLayout* layout = nullptr;
+  if (FAILED(g_gfx.dw->CreateTextLayout(w.data(), UINT32(w.size()), f, 4096, 32, &layout))) return 0;
+  DWRITE_TEXT_METRICS m{};
+  layout->GetMetrics(&m);
+  layout->Release();
+  return std::ceil(m.widthIncludingTrailingWhitespace);
+}
+
+void guide_text(const std::string& s, Font* f, const Box& box) { wtext(wide(s), f, box, 0.8f); }
+
 void line(float x0, float y0, float x1, float y1, float g) {
   color_rgba(g, g, g, 1);
   g_gfx.dc->DrawLine({x0, y0}, {x1, y1}, g_gfx.brush, 1.0f);
@@ -1887,6 +1922,7 @@ const char* kBackendName = "Cairo/Pango";
 
 bool image_for(ID3D11Device* dev, u32 w, u32 h) {
   if (g_gfx.tex && g_gfx.w == w && g_gfx.h == h) return true;
+  g_gfx.cached_guide.reset();
   if (g_gfx.layout) g_object_unref(g_gfx.layout);
   if (g_gfx.cr) cairo_destroy(g_gfx.cr);
   if (g_gfx.image) cairo_surface_destroy(g_gfx.image);
@@ -1920,10 +1956,12 @@ bool image_for(ID3D11Device* dev, u32 w, u32 h) {
   return true;
 }
 
-// Uploads the image and lays it over the render target (the context's state is the overlay's own).
-void composite(ID3D11DeviceContext* ctx, ID3D11RenderTargetView* rtv) {
+void upload_image(ID3D11DeviceContext* ctx) {
   cairo_surface_flush(g_gfx.image);
   ctx->UpdateSubresource(g_gfx.tex, 0, nullptr, cairo_image_surface_get_data(g_gfx.image), UINT(cairo_image_surface_get_stride(g_gfx.image)), 0);
+}
+
+void composite(ID3D11DeviceContext* ctx, ID3D11RenderTargetView* rtv) {
   D3D11_VIEWPORT vp{0, 0, float(g_gfx.w), float(g_gfx.h), 0, 1};
   ctx->OMSetRenderTargets(1, &rtv, nullptr);
   ctx->OMSetBlendState(g_gfx.blend, nullptr, 0xffffffff);
@@ -1995,6 +2033,19 @@ void layout_text(const std::string& s, Font* f, const Box& b, float g, bool fit)
 }
 
 void text(const std::string& s, Font* f, float x0, float y0, float x1, float y1, float g) { layout_text(s, f, Box{x0, y0, x1, y1}, g, true); }
+
+float text_width(const std::string& s, Font* f) {
+  auto* l = g_gfx.layout;
+  pango_cairo_update_layout(g_gfx.cr, l);
+  pango_layout_set_font_description(l, f->desc);
+  pango_layout_set_text(l, s.data(), int(s.size()));
+  pango_layout_set_width(l, -1);
+  int width = 0;
+  pango_layout_get_size(l, &width, nullptr);
+  return std::ceil(float(width) / PANGO_SCALE);
+}
+
+void guide_text(const std::string& s, Font* f, const Box& box) { layout_text(s, f, box, 0.8f, false); }
 
 // Dialog text as on Windows: wide strings (UTF-8 converted for Pango), clipped to the box.
 std::wstring wide(const std::string& s) { return std::filesystem::path(std::u8string(s.begin(), s.end())).wstring(); }
@@ -2076,8 +2127,12 @@ bool init_gfx(ID3D11Device* dev) {
   g_gfx.row = text_format(sans, 20, Weight::SemiBold, Align::Leading);
   g_gfx.date = text_format(sans, 16, Weight::Normal, Align::Trailing);
   g_gfx.key = text_format(sans, 18, Weight::SemiBold, Align::Center);
+  g_gfx.guide = text_format(sans, 21, Weight::Normal, Align::Leading);
+  g_gfx.strip = text_format(sans, 17, Weight::SemiBold, Align::Leading);
+  g_gfx.cap = text_format(sans, 15, Weight::SemiBold, Align::Center);
   if (!g_gfx.title || !g_gfx.subtitle || !g_gfx.label || !g_gfx.value || !g_gfx.small || !g_gfx.help || !g_gfx.tab || !g_gfx.button ||
-      !g_gfx.dlg_title || !g_gfx.body || !g_gfx.row || !g_gfx.date || !g_gfx.key)
+      !g_gfx.dlg_title || !g_gfx.body || !g_gfx.row || !g_gfx.date || !g_gfx.key ||
+      !g_gfx.guide || !g_gfx.strip || !g_gfx.cap)
     return false;
   LOG_I("ui", "PC SETTINGS drawing ready (%s; fonts %s / %s)", kBackendName, serif, sans);
   return true;
@@ -2267,6 +2322,147 @@ void draw_setup(const pads::Setup& setup, int selection) {
   text("In a mission: " + d.mission, g_gfx.help, 94, 213, kRowR - 15, 242, 0.95f);
   text("In menus: " + d.menu, g_gfx.help, 94, 242, kRowR - 15, 271, 0.95f);
   text(setup.hint(), g_gfx.help, 94, 278, kRowR - 15, 310, 0.75f);
+}
+
+GuideText resolve_guides(const game::Guides& guides) {
+  auto source = keyguide::current_source();
+  GuideText result;
+  if (guides.panel_visible()) {
+    result.panel_opacity = guides.panel_opacity;
+    for (const auto& row : guides.panel)
+      result.panel.push_back({keyguide::display_row(row.glyphs, source), row.description});
+  }
+  for (const auto& row : guides.strip)
+    result.strip.push_back({keyguide::display_row(row.glyphs, source), upper(row.description)});
+  return result;
+}
+
+int arrow_mask(const keyguide::Icon& icon) {
+  if (icon.kind == keyguide::Kind::Hat) return icon.direction;
+  if (icon.kind != keyguide::Kind::Key) return 0;
+  if (icon.key == "UP") return 1;
+  if (icon.key == "RIGHT") return 2;
+  if (icon.key == "DOWN") return 4;
+  if (icon.key == "LEFT") return 8;
+  return 0;
+}
+
+float icon_width(const keyguide::Icon& icon) {
+  using enum keyguide::Kind;
+  if (icon.kind == MouseButton || icon.kind == Wheel) return 22;
+  if (icon.kind == Dash) return 20;
+  if (arrow_mask(icon)) return 23 + (icon.kind == Hat && icon.index ? text_width(icon.key, g_gfx.cap) + 2 : 0);
+  return std::max(icon.kind == Button ? 29.f : 23.f, text_width(icon.key, g_gfx.cap) + 10);
+}
+
+// Hat masks clockwise from up. A diagonal uses the same shaft and two wings.
+void guide_arrow(float x, float y, int mask) {
+  float dx = float(bool(mask & 2)) - float(bool(mask & 8));
+  float dy = float(bool(mask & 4)) - float(bool(mask & 1));
+  float length = dx && dy ? 4.f : 6.f;
+  float tip_x = x + length * dx, tip_y = y + length * dy;
+  line(x - length * dx, y - length * dy, tip_x, tip_y, 0.93f);
+  for (float side : {-1.f, 1.f}) {
+    float d = dx && dy ? 3.f : 4.f;
+    line(tip_x, tip_y, tip_x - d * (dx + side * dy), tip_y - d * (dy - side * dx), 0.93f);
+  }
+}
+
+void guide_mouse(float x, float y, const keyguide::Icon& icon) {
+  int wheel = icon.kind == keyguide::Kind::Wheel ? icon.direction : 0;
+  int button = wheel ? -1 : icon.index;
+  float top = y - 11 + (wheel > 0 ? 5 : 0), bottom = y + 11 - (wheel < 0 ? 5 : 0);
+  color(0.14f);
+  fill_rect(x - 8, top + 1, x + 8, bottom - 2);
+  // Chamfer the base, leaving space for the thumb buttons on the left.
+  line(x - 7, top, x + 7, top, 0.8f);
+  line(x - 5, bottom, x + 5, bottom, 0.8f);
+  for (int side : {-1, 1}) {
+    float edge = x + 8 * side;
+    line(x + 7 * side, top, edge, top + 1, 0.8f);
+    line(edge, top + 1, edge, bottom - 3, 0.8f);
+    line(edge, bottom - 3, x + 5 * side, bottom, 0.8f);
+    color(button == (side < 0 ? 0 : 1) ? 1.f : 0.34f);
+    fill_rect(x + (side < 0 ? -7 : 2), top + 1, x + (side < 0 ? -2 : 7), top + 9);
+  }
+  line(x - 8, top + 9, x + 8, top + 9, 0.65f);
+  color(wheel || button == 2 ? 1.f : 0.52f);
+  fill_rect(x - 1, top + 2, x + 1, top + 7);
+  if (wheel) {
+    float tip = wheel > 0 ? top - 5 : bottom + 5;
+    line(x - 4, tip + 3 * wheel, x, tip, 1);
+    line(x, tip, x + 4, tip + 3 * wheel, 1);
+  } else if (button >= 3) {
+    float side_y = top + (button == 3 ? 14 : 8);
+    color(1);
+    fill_rect(x - 11, side_y, x - 8, side_y + 5);
+  }
+}
+
+void draw_icon(const keyguide::Icon& icon, float x, float y, float width) {
+  using enum keyguide::Kind;
+  float mid = x + width / 2;
+  if (icon.kind == MouseButton || icon.kind == Wheel) return guide_mouse(mid, y, icon);
+  if (icon.kind == Dash) {
+    color(0.45f);
+    fill_rect(mid - 6, y - 1, mid + 6, y + 1);
+    return;
+  }
+  color(0.17f);
+  fill_rect(x, y - 11, x + width, y + 11);
+  color(0.76f);
+  stroke_rect(x + 0.5f, y - 10.5f, x + width - 0.5f, y + 10.5f);
+  if (int mask = arrow_mask(icon)) {
+    if (icon.kind == Hat && icon.index)
+      text(icon.key, g_gfx.cap, x + 2, y - 11, x + width - 20, y + 11, 0.85f);
+    guide_arrow(x + width - 11.5f, y + 0.5f, mask);
+  } else {
+    text(icon.key, g_gfx.cap, x, y - 11, x + width, y + 11, 0.85f);
+  }
+}
+
+void draw_guide(keyguide::Guide guide, const std::vector<GuideLine>& rows) {
+  if (rows.empty()) return;
+  bool panel = guide == keyguide::Guide::Panel;
+  Font* font = panel ? g_gfx.guide : g_gfx.strip;
+  std::vector<keyguide::RowSize> sizes(rows.size());
+  for (size_t i = 0; i < rows.size(); ++i) {
+    sizes[i].description = text_width(rows[i].description, font);
+    for (const auto& icon : rows[i].icons) sizes[i].icons.push_back({icon_width(icon), icon.rank});
+  }
+  auto positions = keyguide::layout(guide, sizes);
+  for (size_t i = 0; i < rows.size(); ++i) {
+    const auto& p = positions[i];
+    for (size_t j = 0; j < p.x.size(); ++j)
+      draw_icon(rows[i].icons[j], p.x[j], p.y, sizes[i].icons[j].width);
+    guide_text(rows[i].description, font, {p.text, p.y - 15, panel ? 945.f : p.text + sizes[i].description, p.y + 15});
+  }
+}
+
+void draw_guides(const GuideText& labels) {
+  // Fade the finished panel once so overlapping strokes and keycap fills stay together.
+  bool fade = labels.panel_opacity < 1;
+#ifdef _WIN32
+  if (fade) {
+    auto layer = D2D1::LayerParameters1();
+    layer.opacity = labels.panel_opacity;
+    g_gfx.dc->PushLayer(&layer, nullptr);
+  }
+#endif
+  draw_guide(keyguide::Guide::Panel, labels.panel);
+#ifdef _WIN32
+  if (fade) g_gfx.dc->PopLayer();
+#else
+  // The cleared image contains only the panel here. Scale its premultiplied colour and alpha in place.
+  if (fade) {
+    cairo_save(g_gfx.cr);
+    cairo_set_operator(g_gfx.cr, CAIRO_OPERATOR_DEST_IN);
+    cairo_set_source_rgba(g_gfx.cr, 0, 0, 0, labels.panel_opacity);
+    cairo_paint(g_gfx.cr);
+    cairo_restore(g_gfx.cr);
+  }
+#endif
+  draw_guide(keyguide::Guide::Strip, labels.strip);
 }
 
 void draw(const Snapshot& s, u32 w, u32 h) {
@@ -2464,8 +2660,9 @@ void draw_dialog(const DialogView& v, u32 w, u32 h) {
 
 }  // namespace
 
-void render(ID3D11Device* dev, ID3D11DeviceContext* ctx, ID3D11Texture2D* backbuffer, u32 w, u32 h, GradePreview* preview) {
-  if (!screen_up() || !backbuffer) return;
+void render(ID3D11Device* dev, ID3D11DeviceContext* ctx, ID3D11Texture2D* backbuffer, u32 w, u32 h,
+            GradePreview* preview, const game::Guides& guides) {
+  if (!backbuffer) return;
   if (!g_gfx.tried) {
     g_gfx.ok = init_gfx(dev);
     if (!g_gfx.ok) LOG_W("ui", "PC SETTINGS cannot be drawn (%s unavailable)", kBackendName);
@@ -2496,7 +2693,19 @@ void render(ID3D11Device* dev, ID3D11DeviceContext* ctx, ID3D11Texture2D* backbu
   if (dialog && editing && (dv.kind == DialogView::Question || dv.kind == DialogView::Message))
     dv.heading = s.page == kControllersPage ? "CONTROLLERS" : "ONLINE PLAY";
   if (!dialog) s.preview = preview;
-  if (!page && !dialog) return;
+  bool guide = !page && guides.visible();
+  if (!page && !dialog && !guide) return;
+  GuideText labels;
+  if (guide) labels = resolve_guides(guides);
+  auto draw_layers = [&] {
+    if (guide) {
+      reset_transform();
+      set_canvas(canvas_for(int(w), int(h)));
+      draw_guides(labels);
+    }
+    if (page) draw(s, w, h);
+    if (dialog) draw_dialog(dv, w, h);
+  };
   ID3D11DeviceContext1* ctx1 = nullptr;
   if (FAILED(ctx->QueryInterface(__uuidof(ID3D11DeviceContext1), reinterpret_cast<void**>(&ctx1)))) return;
   ID3DDeviceContextState* prev = nullptr;
@@ -2510,8 +2719,7 @@ void render(ID3D11Device* dev, ID3D11DeviceContext* ctx, ID3D11Texture2D* backbu
     if (SUCCEEDED(g_gfx.dc->CreateBitmapFromDxgiSurface(surface, &bp, &target))) {
       g_gfx.dc->SetTarget(target);
       g_gfx.dc->BeginDraw();
-      if (page) draw(s, w, h);
-      if (dialog) draw_dialog(dv, w, h);
+      draw_layers();
       HRESULT hr = g_gfx.dc->EndDraw();
       if (FAILED(hr)) {
         if (preview) *preview = {};
@@ -2524,12 +2732,19 @@ void render(ID3D11Device* dev, ID3D11DeviceContext* ctx, ID3D11Texture2D* backbu
   }
 #else
   if (image_for(dev, w, h)) {
-    cairo_save(g_gfx.cr);
-    cairo_set_operator(g_gfx.cr, CAIRO_OPERATOR_CLEAR);
-    cairo_paint(g_gfx.cr);
-    cairo_restore(g_gfx.cr);
-    if (page) draw(s, w, h);
-    if (dialog) draw_dialog(dv, w, h);
+    // The strip stays up across most menu frames. Reuse its texture until the resolved
+    // inputs, rows, panel opacity, window size or layers change.
+    bool only_guides = guide && !dialog;
+    if (!only_guides || g_gfx.cached_guide != labels) {
+      cairo_save(g_gfx.cr);
+      cairo_set_operator(g_gfx.cr, CAIRO_OPERATOR_CLEAR);
+      cairo_paint(g_gfx.cr);
+      cairo_restore(g_gfx.cr);
+      draw_layers();
+      upload_image(ctx);
+      if (only_guides) g_gfx.cached_guide = std::move(labels);
+      else g_gfx.cached_guide.reset();
+    }
     composite(ctx, gpu::device().backbuffer_rtv);
   }
 #endif
