@@ -189,11 +189,10 @@ void watch_inputs(const RawState& raw, SDL_Gamepad* pad) {
       bool trigger = target.input == bindings::kPadLT || target.input == bindings::kPadRT;
       s.last = s.rest = trigger ? a.axis_min : 0;
     } else if (b.input_type == SDL_GAMEPAD_BINDTYPE_BUTTON && size_t(b.input.button) < raw.buttons.size()) {
-      g_signals[raw.axes.size() + b.input.button].target[1] = target;
+      g_signals[raw.button(b.input.button)].target[1] = target;
     } else if (b.input_type == SDL_GAMEPAD_BINDTYPE_HAT && size_t(b.input.hat.hat) < raw.hats.size()) {
-      size_t start = raw.axes.size() + raw.buttons.size() + 4 * b.input.hat.hat;
       for (int d = 0; d < 4; ++d)
-        if (b.input.hat.hat_mask == (1 << d)) g_signals[start + d].target[1] = target;
+        if (b.input.hat.hat_mask & (1 << d)) g_signals[raw.hat(b.input.hat.hat, d)].target[1] = target;
     }
   }
   SDL_free(list);
@@ -294,6 +293,7 @@ void refresh() {
     XINPUT_STATE st{};
     st.dwPacketNumber = p.packet;
     st.Gamepad = s;
+    apply_deadzones(st.Gamepad);
     g_snap.push_back(st);
     g_snap_extra.push_back(x);
     g_snap_pads.push_back(&p);
@@ -367,30 +367,39 @@ void end_setup() {
   g_raw = nullptr;
 }
 
-LiveInput live_input(const RawState& raw) {
+LiveInput live_input(const RawState& raw, const Setup* setup, std::vector<RawUse>& uses) {
   std::lock_guard lk(g_mu);
   if (!g_raw) return {};
   auto it = g_pads.find(SDL_GetJoystickID(g_raw));
   auto* pad = it == g_pads.end() ? nullptr : it->second.gamepad;
-  if (g_signals.size() != raw.axes.size() + raw.buttons.size() + 4 * raw.hats.size()) watch_inputs(raw, pad);
+  if (g_signals.size() != raw.signals()) watch_inputs(raw, pad);
+  if (setup) setup->uses(raw, uses);
+  else uses.resize(raw.signals());
   static u64 serial = 0;
   size_t index = 0;
   const Signal* latest = nullptr;
   auto track = [&](int value, bool axis) {
-    auto& s = g_signals[index++];
+    auto& s = g_signals[index];
+    auto& use = uses[index++];
+    if (!setup) use = {{s.target[0].input, s.target[1].input}, s.rest};
     // Ignore small fluctuations on a held stick when deciding which input changed last.
-    if (axis && std::abs(value - s.rest) <= 5000) value = s.rest;
-    if (value != s.last && (!axis || value == s.rest || std::abs(value - s.last) >= 1024)) {
+    if (axis && std::abs(value - use.rest) <= kRelease) value = use.rest;
+    if (value != s.last && (!axis || value == use.rest || std::abs(value - s.last) >= 1024)) {
       s.changed = ++serial;
       s.last = value;
     }
-    if (value != s.rest && (!latest || s.changed > latest->changed)) latest = &s;
+    if (value != use.rest && (!latest || s.changed > latest->changed)) latest = &s;
   };
   for (int v : raw.axes) track(v, true);
   for (int v : raw.buttons) track(v, false);
   for (int v : raw.hats)
     for (int mask : {1, 2, 4, 8}) track(v & mask, false);
   if (!latest) return {};
+  if (setup) {
+    const auto& use = uses[latest - g_signals.data()];
+    bool positive = latest->last > use.rest;
+    return {latest->name, use.target[positive], positive != use.reversed};
+  }
   if (!pad) return {latest->name};
   const auto& t = latest->target[latest->last > 0];
   return {latest->name, t.input, t.axis != SDL_GAMEPAD_AXIS_INVALID && SDL_GetGamepadAxis(pad, t.axis) > 0};

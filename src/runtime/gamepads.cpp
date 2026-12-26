@@ -287,6 +287,7 @@ void refresh() {
         g_x_active[i] = true;
       }
       e.active = g_x_active[i];
+      apply_deadzones(e.st.Gamepad);
       g_snap.push_back(e);
     } else {
       if (was) LOG_I("pad", "XInput controller %lu disconnected", (unsigned long)i);
@@ -302,6 +303,7 @@ void refresh() {
     e.id = u32(4 + d->order);
     e.st.dwPacketNumber = d->packet;
     e.st.Gamepad = d->pad;
+    apply_deadzones(e.st.Gamepad);
     e.active = d->packet >= 2;  // the first report counts 1
     e.name = d->name;
     g_snap.push_back(e);

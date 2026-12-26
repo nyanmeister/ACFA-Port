@@ -1,6 +1,7 @@
 #include "runtime/pad_setup.h"
 
 #include <algorithm>
+#include <bit>
 #include <cstdlib>
 
 namespace rt::pads {
@@ -25,7 +26,7 @@ constexpr struct {
     {"START", "start", kPadStart}, {"SELECT", "back", kPadBack}, {"L3", "leftstick", kPadLS}, {"R3", "rightstick", kPadRS},
 };
 static_assert(std::size(controls) == Setup::count);
-constexpr int kTravel = 26000, kRelease = 5000;
+constexpr int kTravel = 26000;
 constexpr auto kHold = std::chrono::milliseconds(220);
 
 bool pressed(const RawState& raw) {
@@ -79,6 +80,11 @@ void Setup::choose(Input input) {
   answers_[step_] = input;
 }
 
+bool Setup::whole_axis(size_t axis) const {
+  Role role = controls[step_].role;
+  return role == Stick || (role == Trigger && std::abs(rest(axis)) >= 16384);
+}
+
 void Setup::sample(const RawState& raw, Clock::time_point now) {
   if (done() || raw.axes.size() != rest_.size()) return;
   int axis = 0, delta = 0;
@@ -101,8 +107,7 @@ void Setup::sample(const RawState& raw, Clock::time_point now) {
     if (std::abs(delta) >= kTravel) {
       int sign = delta < 0 ? -1 : 1;
       if (pending_.kind == Kind::None || pending_.index != axis || pending_.direction != sign) {
-        bool full = role == Stick || (role == Trigger && std::abs(rest_[axis]) >= 16384);
-        pending_ = {full ? Kind::Full : Kind::Half, axis, sign};
+        pending_ = {whole_axis(axis) ? Kind::Full : Kind::Half, axis, sign};
         moved_ = now;
       }
       if (now - moved_ >= kHold) choose(pending_);
@@ -132,6 +137,37 @@ std::string Setup::hint() const {
 bool Setup::reversed(int step) const {
   // A stick points left or up at its low end. A trigger is fully pressed at its high end.
   return (answers_[step].direction > 0) == (controls[step].role == Stick);
+}
+
+void Setup::uses(const RawState& raw, std::vector<RawUse>& out) const {
+  out.assign(raw.signals(), {});
+  for (size_t i = 0; i < raw.axes.size(); ++i) out[i].rest = rest(i);
+  // Include the answer awaiting release, but only earlier answers can conflict.
+  for (int i = 0; i < std::min(count, step_ + 1); ++i) {
+    auto a = answers_[i];
+    if (a.kind == Kind::None) continue;
+    bool warn = !done() && i < step_;
+    if (a.kind == Kind::Button || a.kind == Kind::Hat) {
+      bool button = a.kind == Kind::Button;
+      if (size_t(a.index) >= (button ? raw.buttons.size() : raw.hats.size())) continue;
+      int dir = button ? 0 : std::countr_zero(unsigned(a.direction));
+      auto& use = out[button ? raw.button(a.index) : raw.hat(a.index, dir)];
+      use.target[1] = input(i);
+      use.conflict = warn && (button ? raw.buttons[a.index] : raw.hats[a.index] & a.direction);
+    } else {
+      if (size_t(a.index) >= raw.axes.size()) continue;
+      auto& use = out[a.index];
+      use.target[a.direction > 0] = input(i);
+      if (a.kind == Kind::Full) {
+        use.target[a.direction < 0] = input(i);
+        use.reversed = reversed(i);
+      }
+      int delta = raw.axes[a.index] - use.rest;
+      if (warn && std::abs(delta) > kRelease &&
+          (a.kind == Kind::Full || (delta > 0) == (a.direction > 0) || whole_axis(a.index)))
+        use.conflict = true;
+    }
+  }
 }
 
 std::string Setup::describe(int step) const {

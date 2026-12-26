@@ -47,7 +47,7 @@ using Clock = std::chrono::steady_clock;
 enum class Kind { Choice, Action, Slider, Binding, Buttons };
 enum Id { kFps, kMode, kMonitor, kWindow, kFsResolution, kFsRefresh, kRenderScale, kGrade, kGradeStrength,
           kMouseMode, kSensitivityX, kSensitivityY, kInvertX, kInvertY, kArenaFixes, kSkipIntro, kPadBackground, kBind, kButtons,
-          kOnlinePlay, kPlayerName, kPort, kLocalSearch, kPlayers, kOnlineStatus, kDevice, kSetup, kForget };
+          kOnlinePlay, kPlayerName, kPort, kLocalSearch, kPlayers, kOnlineStatus, kDevice, kSetup, kForget, kZones, kZone };
 constexpr const char* kGrades[] = {"off", "horizon", "ember", "clarity"};
 
 struct Row {
@@ -59,7 +59,7 @@ struct Row {
   int index = 0;
   bool enabled = true;
   double value = 0, lo = 0, hi = 1, step = 0.1;  // Slider
-  size_t control = 0;                            // Binding
+  size_t control = 0;                            // binding or pad axis
   bool menu = false;                             // Binding: the [menu] layer (keys in the game's menus)
   std::string slots[2];                          // Binding: input names ("" = none)
 };
@@ -116,6 +116,7 @@ u32 g_forget_id = 0;
 struct ControllerView {
   static constexpr int axes = 10, buttons = 32, hats = 4;
   pads::RawState raw;
+  std::vector<pads::RawUse> uses;
   pads::LiveInput live;
   std::optional<pads::Setup> setup;
   int bank = 0;
@@ -126,6 +127,7 @@ struct ControllerView {
   }
 };
 ControllerView g_pad_view;
+bool g_zones = false;
 std::vector<pads::Controller> g_devices;
 int g_selected = 0;
 Clock::time_point g_scan_at;
@@ -142,6 +144,7 @@ void leave_controllers() {
   if (g_page != kControllersPage) return;
   pads::end_setup();
   g_devices.clear();
+  g_zones = false;
   g_pad_view = {};
   g_scan_at = {};
 }
@@ -354,6 +357,21 @@ std::vector<Row> build_rows(int page) {
     pb.help = "Controllers drive the game while another window has the focus";
     rows.push_back(pb);
 #endif
+  } else if (page == kControllersPage && g_zones) {
+    constexpr const char* labels[] = {"LEFT STICK X", "LEFT STICK Y", "RIGHT STICK X", "RIGHT STICK Y", "L2", "R2"};
+    static_assert(std::size(labels) == std::size(bindings::kPadAxes));
+    for (size_t i = 0; i < std::size(bindings::kPadAxes); ++i) {
+      Row& r = rows.emplace_back();
+      r.id = kZone;
+      r.kind = Kind::Slider;
+      r.control = i;
+      r.label = labels[i];
+      r.value = bindings::deadzone(bindings::kPadAxes[i]);
+      r.value_note = std::to_string(int(r.value)) + "%";
+      r.hi = 50;
+      r.step = 1;
+      r.help = "X is left and right. Y is up and down. Adjust with the arrow keys or D-pad. Applies to all controllers";
+    }
   } else if (page == kControllersPage) {
     auto* device = g_devices.empty() ? nullptr : &g_devices[g_selected];
     Row& choice = rows.emplace_back();
@@ -386,6 +404,11 @@ std::vector<Row> build_rows(int page) {
     forget.enabled = device && device->saved;
     forget.value_note = forget.enabled ? "Restore the original controls" : "No saved setup";
     forget.help = "Remove the saved setup for this controller model";
+    Row& zones = rows.emplace_back();
+    zones.kind = Kind::Action;
+    zones.id = kZones;
+    zones.label = "DEAD ZONES";
+    zones.help = zones.value_note = "Ignore small movements of sticks and triggers on all controllers";
   } else if (page == kOnlinePage) {
     const Online o = settings::online();
     auto row = [&](Id id, const char* label, const char* help) -> Row& {
@@ -488,6 +511,7 @@ std::vector<Row> build_rows(int page) {
 // Layout: a 1280x720 canvas scaled uniformly to the window (as the game's own screens are).
 constexpr float kW = 1280, kH = 720;
 constexpr float kListTop = 128, kRowH = 37, kPitch = 46, kListBottom = 580;
+constexpr float kZonePitch = 41;  // six sliders end at 370, above LIVE INPUT
 constexpr float kRowL = 76, kRowR = 1204;
 constexpr float kButtonsY = 590;
 constexpr int kVisibleRows = int((kListBottom - kListTop + kPitch - kRowH) / kPitch);  // 10
@@ -631,6 +655,12 @@ void finish_setup(bool save) {
 }
 
 void controller_action(Id id) {
+  if (id == kZones) {
+    g_zones = true;
+    g_focus = 0;
+    rebuild();
+    return;
+  }
   const auto& d = g_devices[g_selected];
   if (id == kForget) {
     g_forget_id = d.id;
@@ -848,6 +878,8 @@ void apply_slider(Row& r, double v) {
     settings::set_render_scale(int(std::lround(v)));
   } else if (r.id == kGradeStrength) {
     settings::set_grade_strength(int(v));
+  } else if (r.id == kZone) {
+    if (!settings::set_deadzone(r.control, int(v))) toast("COULD NOT SAVE DEAD ZONE");
   }
   rebuild();
 }
@@ -951,6 +983,14 @@ void close_locked() {
   LOG_I("ui", "PC SETTINGS closed");
 }
 
+void back_or_close() {
+  if (!g_zones) return close_locked();
+  g_zones = false;
+  g_drag_slider = false;
+  rebuild();
+  g_focus = list_rows() - 1;
+}
+
 void activate() {
   if (g_edit.valid() || g_focus < 0 || g_focus >= int(g_rows.size())) return;
   Row& r = g_rows[size_t(g_focus)];
@@ -973,7 +1013,7 @@ void activate() {
       break;
     case Kind::Buttons:
       if (g_slot == 0 && g_page != kControllersPage) defaults();
-      else close_locked();
+      else back_or_close();
       break;
   }
 }
@@ -1065,8 +1105,9 @@ Hit hit_test(int px, int py) {
         return h;
       }
   if (x < kRowL || x >= kRowR || y < kListTop) return h;
-  int vis = int((y - kListTop) / kPitch);
-  if (vis >= kVisibleRows || y - kListTop - vis * kPitch >= kRowH) return h;
+  float pitch = g_zones ? kZonePitch : kPitch;
+  int vis = int((y - kListTop) / pitch);
+  if (vis >= kVisibleRows || y - kListTop - vis * pitch >= kRowH) return h;
   int i = g_scroll + vis;
   if (i >= list_rows()) return h;
   h.index = i;
@@ -1218,7 +1259,7 @@ bool on_key(u32 vk, bool down, bool repeat) {
     case 'Q': set_page(g_page - 1); break;
     case 'E': set_page(g_page + 1); break;
     case VK_ESCAPE:
-      if (!repeat) close_locked();
+      if (!repeat) back_or_close();
       break;
     default: break;
   }
@@ -1267,7 +1308,7 @@ void on_mouse_button(int button, bool down, int x, int y) {
     return;
   }
   if (button == 1) {  // right click: back, as Circle / Escape
-    close_locked();
+    back_or_close();
     return;
   }
   if (button != 0) return;
@@ -1363,6 +1404,8 @@ void tick() {
   g_stick_prev = stick;
   std::lock_guard<std::recursive_mutex> lk(g_mu);
   g_pad_held = buttons;
+  // Moving the stick under test must not change the selected slider or its value.
+  if (g_zones) stick = stick_pressed = 0;
   if (g_capturing) {  // bindings are keyboard and mouse inputs: the controller can only cancel
     if (pressed & XINPUT_GAMEPAD_B) g_capturing = false;
     return;
@@ -1381,11 +1424,12 @@ void tick() {
       g_pad_view.reading = false;
       scan_controllers();
     }
+    auto& v = g_pad_view;
+    if (v.setup && !input_isolated() && input_has_focus()) v.setup->sample(v.raw, Clock::now());
 #ifndef _WIN32
-    if (g_pad_view.reading) g_pad_view.live = pads::live_input(g_pad_view.raw);
+    if (v.reading) v.live = pads::live_input(v.raw, v.setup ? &*v.setup : nullptr, v.uses);
 #endif
-    if (g_pad_view.setup) {
-      if (!input_isolated() && input_has_focus()) g_pad_view.setup->sample(g_pad_view.raw, Clock::now());
+    if (v.setup) {
       g_repeat_dir = dir;
       g_repeat_at = Clock::time_point::max();
       return;
@@ -1426,7 +1470,7 @@ void tick() {
   if (pressed & XINPUT_GAMEPAD_X) clear_slot();
   if (pressed & XINPUT_GAMEPAD_LEFT_SHOULDER) set_page(g_page - 1);
   if (pressed & XINPUT_GAMEPAD_RIGHT_SHOULDER) set_page(g_page + 1);
-  if (pressed & (XINPUT_GAMEPAD_B | XINPUT_GAMEPAD_START)) close_locked();
+  if (pressed & (XINPUT_GAMEPAD_B | XINPUT_GAMEPAD_START)) back_or_close();
 }
 
 u16 pad_suppressed(u32 port, u16 buttons) {
@@ -1876,10 +1920,31 @@ void shorten_list(std::string& list, size_t limit) {
   if (comma != std::string::npos) list.replace(comma, std::string::npos, " and more");
 }
 
-void draw_inputs(const ControllerView& v) {
-  if (!v.reading) return;
+const char* short_control(bindings::PadInput input) {
+  using namespace bindings;
+  switch (input) {
+    case kPadLB: return "L1";
+    case kPadRB: return "R1";
+    case kPadLT: return "L2";
+    case kPadRT: return "R2";
+    case kPadLS: return "L3";
+    case kPadRS: return "R3";
+    case kPadLeftX: return "LX";
+    case kPadLeftY: return "LY";
+    case kPadRightX: return "RX";
+    case kPadRightY: return "RY";
+    case kPadDpadUp: return "DU";
+    case kPadDpadRight: return "DR";
+    case kPadDpadDown: return "DD";
+    case kPadDpadLeft: return "DL";
+    default: return "";
+  }
+}
+
+void draw_inputs(const ControllerView& v, bool zones) {
+  if (!v.reading || v.uses.size() != v.raw.signals()) return;
   const auto& raw = v.raw;
-  float y = v.setup && v.setup->done() ? 378 : 328;
+  float y = zones || (v.setup && v.setup->done()) ? 378 : 328;
   std::string title = "LIVE INPUT";
   if (v.banks() > 1) title += acfa::strprintf("    %d / %d    PAGE UP / DOWN", v.bank + 1, v.banks());
   text(title, g_gfx.row, 94, y, kRowR, y + 28, 0.8f);
@@ -1903,38 +1968,78 @@ void draw_inputs(const ControllerView& v) {
   }
   y += 32;
   frame(kRowL, y, kRowR, y + 148, 0.55f, 0.28f);
+  auto light = [&](float x, float top, const std::string& label, const pads::RawUse& use, bool held, bool axis = false) {
+    auto [lo, hi] = use.target;
+    constexpr auto none = bindings::kPadInputCount;
+    bool taken = lo != none || hi != none;
+    bool warn = held && v.setup && !v.setup->done() && use.conflict;
+    float right = x + (axis ? 72 : 29);
+    if (warn) color_rgba(1, 68 / 255.f, 68 / 255.f, 1);
+    else color(held ? 0.95f : 0.18f);
+    fill_rect(x, top, right, top + 22);
+    if (taken) {
+      color(held ? 0.05f : 0.8f);
+      stroke_rect(x + 0.5f, top + 0.5f, right - 0.5f, top + 21.5f);
+      fill_rect(x, top + 20, right, top + 22);
+    }
+    auto name = short_control(hi != none ? hi : lo);
+    std::string caption = label;
+    if (axis) {
+      if (lo != none && hi != none && lo != hi) {
+        if (*short_control(lo) && *name && label.size() == 1)
+          caption += std::string(" ") + short_control(lo) + "/" + name;
+      } else if (*name) {
+        caption += lo == none ? " +" : hi == none ? " -" : " ";
+        caption += name;
+      } else caption = "Axis " + label;
+    } else if (*name) {
+      text(name, g_gfx.small, x, top + 22, right - 5, top + 38, 0.8f);
+    }
+    text(caption, g_gfx.tab, x, top, right, top + 22, held ? 0.05f : 0.8f);
+  };
   for (int i = 0; i < v.axes; ++i) {
     int n = v.bank * v.axes + i;
     if (n >= int(raw.axes.size())) break;
-    float x = 94 + (i % 5) * 220, top = y + 6 + (i / 5) * 34;
-    text("Axis " + std::to_string(n), g_gfx.tab, x, top, x + 72, top + 28, 0.8f);
-    float left = x + 80;
+    float x = 94 + (i % 5) * 220, top = y + 7 + (i / 5) * 29;
+    const auto& use = v.uses[n];
+    bool held = std::abs(raw.axes[n] - use.rest) > pads::kRelease;
+    light(x, top, std::to_string(n), use, held, true);
+    float left = x + 80, right = left + 120;
+    auto position = [left](int value) { return left + 120 * (value + 32768) / 65535.f; };
+    float mark = position(use.rest), value = position(raw.axes[n]);
     color(0.25f);
-    fill_rect(left, top + 9, left + 120, top + 19);
-    color(0.8f);
-    fill_rect(left, top + 9, left + 120 * (raw.axes[n] + 32768) / 65535.f, top + 19);
-    float mark = v.setup && !v.setup->done() ? left + 120 * (v.setup->rest(n) + 32768) / 65535.f : left + 60;
-    line(mark, top + 4, mark, top + 24, 0.55f);
+    fill_rect(left, top + 5, right, top + 17);
+    // A split axis can have a different zone on each side. A full trigger rests at one end.
+    auto [negative, positive] = use.target;
+    float low = mark - (mark - left) * bindings::deadzone(negative) / 100;
+    float high = mark + (right - mark) * bindings::deadzone(positive) / 100;
+    if (negative == positive && (negative == bindings::kPadLT || negative == bindings::kPadRT)) {
+      // A throttle may start near its idle end during setup.
+      if (use.rest > 0) high = mark;
+      else low = mark;
+    }
+    color(0.55f);
+    if (high > low) fill_rect(low, top, high, top + 22);
+    line(mark, top + 2, mark, top + 20, 0.8f);
+    color(0.95f);
+    fill_rect(left, top + 10, value, top + 12);
+    fill_rect(value - 1, top + 5, value + 1, top + 17);
   }
-  auto light = [](float x, float y, const std::string& label, bool on) {
-    color(on ? 0.95f : 0.18f);
-    fill_rect(x, y, x + 29, y + 26);
-    text(label, g_gfx.tab, x, y, x + 29, y + 26, on ? 0.05f : 0.72f);
-  };
   if (v.bank * v.buttons < int(raw.buttons.size()))
-    text("Buttons", g_gfx.row, 94, y + 76, 189, y + 102, 0.8f);
+    text("Buttons", g_gfx.row, 94, y + 65, 189, y + 87, 0.8f);
   for (int i = 0; i < v.buttons; ++i) {
     int n = v.bank * v.buttons + i;
     if (n >= int(raw.buttons.size())) break;
-    light(192 + i * 31, y + 76, std::to_string(n), raw.buttons[n]);
+    light(192 + i * 31, y + 65, std::to_string(n), v.uses[raw.button(n)], raw.buttons[n]);
   }
   for (int i = 0; i < v.hats; ++i) {
     int n = v.bank * v.hats + i;
     if (n >= int(raw.hats.size())) break;
     float x = 94 + i * 274;
-    text("Hat " + std::to_string(n), g_gfx.row, x, y + 112, x + 96, y + 138, 0.8f);
+    text("Hat " + std::to_string(n), g_gfx.row, x, y + 105, x + 96, y + 127, 0.8f);
     const char* directions[] = {"U", "R", "D", "L"};
-    for (int j = 0; j < 4; ++j) light(x + 98 + j * 34, y + 112, directions[j], raw.hats[n] & (1 << j));
+    for (int j = 0; j < 4; ++j)
+      light(x + 98 + j * 34, y + 105, directions[j], v.uses[raw.hat(n, j)], raw.hats[n] & (1 << j));
   }
 }
 
@@ -1977,8 +2082,9 @@ void draw(const Snapshot& s, u32 w, u32 h) {
   set_canvas(c);
 
   // Title block (as SYSTEM / GAME SETTINGS) and the line under it.
+  bool zones = !s.rows.empty() && s.rows.front().id == kZone;
   text("PC SETTINGS", g_gfx.title, 0, 34, 326, 76, 0.86f);
-  text(kPages[s.page], g_gfx.subtitle, 0, 74, 326, 101, 0.86f);
+  text(zones ? "DEAD ZONES" : kPages[s.page], g_gfx.subtitle, 0, 74, 326, 101, 0.86f);
   line(0, 74.5f, 348, 74.5f, 0.62f);
   line(348.5f, 0, 348.5f, 101, 0.62f);
   line(0, 101.5f, 348, 101.5f, 0.62f);
@@ -1996,12 +2102,12 @@ void draw(const Snapshot& s, u32 w, u32 h) {
   int n = int(s.rows.size()) - 1;
   const auto& setup = s.controller.setup;
   if (setup) draw_setup(*setup);
-  if (s.page == kControllersPage) draw_inputs(s.controller);
+  if (s.page == kControllersPage) draw_inputs(s.controller, zones);
   bool comparing = s.focus >= 0 && s.focus < n && grade_row(s.rows[size_t(s.focus)].id);
   for (int v = 0; !setup && v < kVisibleRows && s.scroll + v < n; ++v) {
     int i = s.scroll + v;
     const Row& r = s.rows[size_t(i)];
-    float y0 = kListTop + float(v) * kPitch, y1 = y0 + kRowH, ym = (y0 + y1) / 2;
+    float y0 = kListTop + float(v) * (zones ? kZonePitch : kPitch), y1 = y0 + kRowH, ym = (y0 + y1) / 2;
     bool focused = i == s.focus;
     bool bind = r.kind == Kind::Binding;
     float divider = bind || (s.page == kControllersPage && r.kind == Kind::Action) ? kBindDivider : 332;
@@ -2060,7 +2166,7 @@ void draw(const Snapshot& s, u32 w, u32 h) {
   if (s.scroll + kVisibleRows < n) triangle(kRowR - 12, kListBottom + 2, 0, 1, 0.5f);
 
   // Buttons.
-  const char* names[2] = {setup ? "SAVE" : "DEFAULT", setup ? "DISCARD" : "CLOSE"};
+  const char* names[2] = {setup ? "SAVE" : "DEFAULT", setup ? "DISCARD" : zones ? "BACK" : "CLOSE"};
   int first = s.page != kControllersPage ? 0 : !setup ? 1 : setup->done() ? 0 : 2;
   for (int b = first; b < 2; ++b) {
     float x0 = kButtonX[b], x1 = x0 + kButtonW;

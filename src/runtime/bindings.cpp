@@ -7,6 +7,7 @@
 #include <array>
 #include <atomic>
 #include <cctype>
+#include <charconv>
 #include <chrono>
 #include <cstdio>
 #include <cstring>
@@ -166,6 +167,7 @@ std::vector<u32> g_menu[kControlCount];  // [menu]: in the game's menus first
 std::vector<u32> g_pad[kControlCount];   // [gamepad]: the controller's buttons
 // The controller's stick that drives the game's left / right stick: 0 its left, 1 its right, -1 none.
 std::atomic<int> g_lstick_from{0}, g_rstick_from{1};
+std::atomic<int> g_deadzones[kPadRightY + 1]{};
 std::atomic<double> g_sensitivity_x{1.0}, g_sensitivity_y{1.0};
 std::atomic<bool> g_invert_x{false}, g_invert_y{false};
 std::atomic<MouseMode> g_mouse_mode{MouseMode::Stick};
@@ -231,6 +233,7 @@ void parse_section(const acfa::Ini& ini, const char* section, std::vector<u32>* 
     while (c < kControlCount && !equal_ci(name, kControls[c].text.control)) ++c;
     if (c == kControlCount) {
       const bool setting = pad && std::any_of(std::begin(kPadSettings), std::end(kPadSettings), [&](const char* s) { return equal_ci(name, s); });
+      if (pad && std::ranges::find(acfa::settings::kDeadzoneKeys, name) != std::end(acfa::settings::kDeadzoneKeys)) continue;
       if (!setting) LOG_W("input", "settings [%s]: unknown pad control '%s'", section, name.c_str());
       continue;
     }
@@ -257,6 +260,18 @@ void parse_gamepad(const acfa::Ini& ini) {
   };
   g_lstick_from = stick("lstick", 0);
   g_rstick_from = stick("rstick", 1);
+  static_assert(std::size(kPadAxes) == std::size(acfa::settings::kDeadzoneKeys));
+  for (size_t i = 0; i < std::size(kPadAxes); ++i) {
+    auto key = acfa::settings::kDeadzoneKeys[i];
+    auto s = ini.get_or("gamepad", key, "0");
+    int percent = 0;
+    auto [end, error] = std::from_chars(s.data(), s.data() + s.size(), percent);
+    if (error != std::errc{} || end != s.data() + s.size()) {
+      LOG_W("input", "settings [gamepad] %s '%s' ignored (use 0 to 50)", key, s.c_str());
+      percent = 0;
+    }
+    set_deadzone(kPadAxes[i], percent);
+  }
   cfg().pad_ignore.clear();
   std::istringstream ignored(ini.get_or("gamepad", "ignore", ""));
   for (std::string item; std::getline(ignored, item, ',');) {
@@ -271,6 +286,22 @@ void parse_gamepad(const acfa::Ini& ini) {
 }
 
 }  // namespace
+
+int deadzone(PadInput input) { return g_deadzones[input].load(std::memory_order_relaxed); }
+
+void set_deadzone(PadInput input, int percent) {
+  g_deadzones[input].store(std::clamp(percent, 0, 50), std::memory_order_relaxed);
+}
+
+int apply_deadzone(int value, int percent, int full) {
+  if (!percent || value == -32768) return value;  // the extra negative stick endpoint stays full
+  // Keep the edge fractional until the last division. Round both sides symmetrically.
+  int beyond = std::abs(value) * 100 - full * percent;
+  if (beyond <= 0) return 0;
+  int span = 100 - percent;
+  int scaled = (beyond + span / 2) / span;
+  return value < 0 ? -scaled : scaled;
+}
 
 size_t control_count() { return kControlCount; }
 const char* control_name(size_t c) { return c < kControlCount ? kControls[c].text.control : ""; }

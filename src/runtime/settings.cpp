@@ -122,6 +122,15 @@ bool save_pad_mapping(const std::string& guid, const std::string& mapping) {
   });
 }
 
+bool set_deadzone(size_t axis, int percent) {
+  std::lock_guard lk(g_mu);
+  auto input = bindings::kPadAxes[axis];
+  bindings::set_deadzone(input, percent);
+  return update_file([&](acfa::Ini& ini) {
+    ini.set("gamepad", acfa::settings::kDeadzoneKeys[axis], std::to_string(bindings::deadzone(input)));
+  });
+}
+
 void set_pad_background(bool on) {
   cfg().pad_background = on;
   {

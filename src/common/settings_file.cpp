@@ -380,6 +380,16 @@ Ini load_or_create(const std::filesystem::path& file, std::vector<std::string>* 
       changed = true;
     }
   }
+  for (auto key : kDeadzoneKeys) {
+    if (ini.get("gamepad", key)) continue;
+    ini.set("gamepad", key, "0");
+    changed = true;
+  }
+  constexpr auto zone_note = "# Each dead zone ignores the first 0 to 50 percent of travel from rest on all controllers.";
+  if (ini.text().find(zone_note) == std::string::npos) {
+    ini.add_line("gamepad", zone_note);
+    changed = true;
+  }
   constexpr auto mapping_note = "# PC SETTINGS > CONTROLLERS saves each Linux controller setup as mapping.<guid> = <SDL mapping>.";
   if (ini.text().find(mapping_note) == std::string::npos) {
     ini.add_line("gamepad", mapping_note);

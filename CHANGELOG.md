@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.7.6-linux.5 (2026-12-26)
+
+- **PC SETTINGS > CONTROLLERS, LIVE INPUT:** inputs that are already given to a control are
+  outlined, with the control's short name beside them where it fits; what you hold is filled;
+  and during setup an input that is already taken turns red while you hold it.
+- **DEAD ZONES** on the same page: one for each stick direction pair and for L2 and R2, from 0 to
+  50 percent. Inside the zone the axis is at rest; outside it the value grows smoothly from zero.
+  The readout shows each zone as a band around the axis's resting mark. All start at 0, which is
+  how the game behaved before.
+
 ## 0.7.6-linux.4 (2026-12-26)
 
 - **PC SETTINGS > CONTROLLERS** says what each control does. Every setup question shows the

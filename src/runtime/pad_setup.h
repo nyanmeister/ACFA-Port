@@ -14,6 +14,20 @@ namespace rt::pads {
 struct RawState {
   std::vector<int16_t> axes;
   std::vector<uint8_t> buttons, hats;  // hat bits clockwise from up: 1, 2, 4, 8
+
+  // The readout has one signal per axis, button and individual hat direction.
+  size_t button(size_t n) const { return axes.size() + n; }
+  size_t hat(size_t n, int dir) const { return button(buttons.size()) + 4 * n + dir; }
+  size_t signals() const { return hat(hats.size(), 0); }
+};
+
+inline constexpr int kRelease = 5000;
+struct RawUse {
+  // Buttons and hat directions use the positive side. A whole axis owns both.
+  bindings::PadInput target[2] = {bindings::kPadInputCount, bindings::kPadInputCount};
+  int rest = 0;
+  bool reversed = false;
+  bool conflict = false;
 };
 
 class Setup {
@@ -34,6 +48,7 @@ class Setup {
   std::string hint() const;
   int rest(size_t axis) const { return axis < rest_.size() ? rest_[axis] : 0; }
   std::string describe(int step) const;
+  void uses(const RawState& raw, std::vector<RawUse>& out) const;
   // Empty until review, or if every prompt was skipped.
   std::string mapping(const std::string& guid, std::string name) const;
 
@@ -52,6 +67,7 @@ class Setup {
   Clock::time_point moved_;
   void choose(Input input);
   void ask(int step, const RawState& raw);
+  bool whole_axis(size_t axis) const;
   bool reversed(int step) const;
 };
 

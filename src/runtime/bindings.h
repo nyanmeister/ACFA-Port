@@ -12,7 +12,7 @@
 // the buttons themselves: the game's own KEY ASSIGN decides what a button does in a mission, as
 // with a controller on the console. They can also run the key-only sequences, and buttons the
 // PS3's controller does not have (back paddles, Guide, ...) can be bound like any other. The
-// sticks and the triggers' travel pass through.
+// sticks and triggers pass through after each controller's dead zones.
 #pragma once
 #include <span>
 #include <string>
@@ -58,6 +58,12 @@ enum PadInput : u32 {
   // Stick axes are routed separately, outside the button mask.
   kPadLeftX, kPadLeftY, kPadRightX, kPadRightY
 };
+// Same order as settings_file.h's kDeadzoneKeys.
+inline constexpr PadInput kPadAxes[] = {kPadLeftX, kPadLeftY, kPadRightX, kPadRightY, kPadLT, kPadRT};
+int deadzone(PadInput input);  // percent, zero for buttons
+void set_deadzone(PadInput input, int percent);
+int apply_deadzone(int value, int percent, int full = 32767);  // signed stick or one-sided trigger (full = 255)
+
 // The controllers' state for sample(): bit i set while PadInput i is down (a trigger: past the
 // travel the game counts as pressed), the triggers' travel, the sticks as cellPad has them (128
 // centre, Y down).

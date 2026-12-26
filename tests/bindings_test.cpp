@@ -17,6 +17,7 @@
 #include "runtime/config.h"
 #include "runtime/game/key_assign.h"
 #include "runtime/game/menu_mouse.h"
+#include "runtime/gamepads.h"
 #include "runtime/input.h"
 #include "runtime/log.h"
 
@@ -104,6 +105,39 @@ void let_sequences_end() {
   std::this_thread::sleep_for(std::chrono::milliseconds(250));
   PadIn rest;
   sample(true, &rest);
+}
+
+void dead_zones() {
+  expect("zero zone preserves a signed sample", apply_deadzone(-12345, 0), -12345);
+  // 20% of 32767 is 6553.4. The next count is 0.6 / 0.8 = 0.75, rounded to 1.
+  expect("stick inside", apply_deadzone(6553, 20), 0);
+  expect("stick just outside", apply_deadzone(6554, 20), 1);
+  expect("negative edge", apply_deadzone(-6554, 20), -1);
+  expect("full stick", apply_deadzone(32767, 50), 32767);
+  expect("negative limit", apply_deadzone(-32768, 50), -32768);
+  // 25% of 32767 is 8191.75. (16384 - 8191.75) / 0.75 = 10923.
+  expect("rescaled stick", apply_deadzone(16384, 25), 10923);
+  expect("negative stick mirrors", apply_deadzone(-16384, 25), -10923);
+  // 20% of 255 is 51. 153 is halfway from 51 to 255.
+  expect("trigger edge", apply_deadzone(51, 20, 255), 0);
+  expect("trigger just outside", apply_deadzone(52, 20, 255), 1);
+  expect("trigger half", apply_deadzone(153, 20, 255), 128);
+  expect("trigger full", apply_deadzone(255, 20, 255), 255);
+
+  load_with("deadzone.leftx = 20\ndeadzone.lefty = 25\ndeadzone.rightx = 60\ndeadzone.righty = -3\n"
+            "deadzone.l2 = 20\ndeadzone.r2 = 12x\n");
+  XINPUT_GAMEPAD p{0x1000, 153, 101, 6553, -16384, 12000, 4444};
+  rt::pads::apply_deadzones(p);
+  expect("LX rests", p.sThumbLX, 0);
+  expect("LY rescales", p.sThumbLY, -10923);
+  expect("RX capped at 50%", deadzone(kPadRightX), 50);
+  expect("RX rests", p.sThumbRX, 0);
+  expect("RY clamped to zero percent", p.sThumbRY, 4444);
+  expect("L2 rescales", p.bLeftTrigger, 128);
+  expect("malformed R2 uses default", p.bRightTrigger, 101);
+  expect("digital buttons unchanged", p.wButtons, 0x1000);
+  load_with("");
+  for (auto axis : kPadAxes) expect("missing zone is zero", deadzone(axis), 0);
 }
 
 void defaults_are_the_console_layout() {
@@ -302,6 +336,7 @@ void names_round_trip() {
 }  // namespace
 
 int main() {
+  dead_zones();
   defaults_are_the_console_layout();
   triggers_pass_their_travel();
   sticks_follow_their_setting();

@@ -17,6 +17,17 @@ namespace rt::pads {
 
 constexpr int kSlots = 4;
 
+// Filter each controller before selecting the stronger stick. Setup reads the raw samples.
+inline void apply_deadzones(XINPUT_GAMEPAD& p) {
+  using namespace bindings;
+  p.sThumbLX = SHORT(apply_deadzone(p.sThumbLX, deadzone(kPadLeftX)));
+  p.sThumbLY = SHORT(apply_deadzone(p.sThumbLY, deadzone(kPadLeftY)));
+  p.sThumbRX = SHORT(apply_deadzone(p.sThumbRX, deadzone(kPadRightX)));
+  p.sThumbRY = SHORT(apply_deadzone(p.sThumbRY, deadzone(kPadRightY)));
+  p.bLeftTrigger = BYTE(apply_deadzone(p.bLeftTrigger, deadzone(kPadLT), 255));
+  p.bRightTrigger = BYTE(apply_deadzone(p.bRightTrigger, deadzone(kPadRT), 255));
+}
+
 // PC SETTINGS selects a live instance. A saved setup covers all devices with its GUID.
 struct Controller {
   u32 id;
@@ -34,7 +45,7 @@ struct LiveInput {
 bool begin_setup(u32 id);
 bool raw_state(RawState& out);
 #ifndef _WIN32
-LiveInput live_input(const RawState& raw);
+LiveInput live_input(const RawState& raw, const Setup* setup, std::vector<RawUse>& uses);
 #endif
 void end_setup();
 bool apply_mapping(u32 id, const std::string& mapping);

@@ -23,6 +23,8 @@ Ini load_or_create(const std::filesystem::path& file, std::vector<std::string>* 
 const char* default_keyboard_text();
 const char* default_menu_text();  // [menu]: keys in the game's menus
 const char* default_gamepad_text();  // [gamepad]: the controller's buttons (each on its own control)
+inline constexpr const char* kDeadzoneKeys[] = {
+    "deadzone.leftx", "deadzone.lefty", "deadzone.rightx", "deadzone.righty", "deadzone.l2", "deadzone.r2"};
 
 enum class Mode { Windowed, Fullscreen, Borderless };
 const char* mode_name(Mode m);  // as in the file: windowed, fullscreen, borderless

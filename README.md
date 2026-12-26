@@ -73,7 +73,11 @@ Controllers work like the PS3 pad and can be connected at any time:
 
 All connected controllers play together as one pad. What a button does in a mission is set in the game's own options (ACSIS > OPTION > CONTROL OPTIONS).
 
-**SYSTEM > PC SETTINGS > CONTROLLERS** lists connected controllers. Windows lists XInput and supported PlayStation controllers. On Linux you can also set up a joystick or change a controller's layout.
+**SYSTEM > PC SETTINGS > CONTROLLERS** lists connected controllers. Windows lists XInput and supported PlayStation controllers. Choose **DEAD ZONES** on either platform to ignore drift. Adjust each stick's X (left/right) and Y (up/down), L2 and R2 from 0% to 50% in 1% steps. The default is 0% for all six. The remaining travel scales smoothly to full. Each controller uses these settings before its inputs are combined with the others.
+
+Use Left and Right, the D-pad or the mouse. Move the stick to test it. On Linux the white marker shows the raw position, even inside the shaded dead zone. Use **BACK** or Esc to return. The values are saved in `[gamepad]` as `deadzone.leftx`, `deadzone.lefty`, `deadzone.rightx`, `deadzone.righty`, `deadzone.l2` and `deadzone.r2` (for example `deadzone.leftx = 12`).
+
+On Linux you can also set up a joystick or change a controller's layout. **LIVE INPUT** outlines assigned inputs and fills held ones. During setup the outlines follow your answers. Red means you are holding an input already assigned to another control.
 
 1. Choose **DEVICE** with Left and Right. **LIVE INPUT** shows the last button, hat direction or axis you moved that is still active. It shows what that input does with the current setup, or “not set up” for an unmapped input. Page Up and Page Down show more inputs on large devices.
 2. Centre the sticks and put any throttle at its idle end. Choose **SET UP THIS CONTROLLER**. Each question shows what the control does in a mission and in menus. Press a button, push a hat or move an axis as prompted. Return everything to its starting position after each answer.
