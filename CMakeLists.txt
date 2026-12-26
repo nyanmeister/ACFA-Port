@@ -192,6 +192,8 @@ if(ACFA_GEN_SRC)
     target_include_directories(acfa-pad-setup-test PRIVATE ${CMAKE_SOURCE_DIR}/src)
     add_executable(acfa-pad-combo-test EXCLUDE_FROM_ALL tests/pad_combo_test.cpp)
     target_include_directories(acfa-pad-combo-test PRIVATE ${CMAKE_SOURCE_DIR}/src)
+    add_executable(acfa-menu-walk-test EXCLUDE_FROM_ALL tests/menu_walk_test.cpp)
+    target_include_directories(acfa-menu-walk-test PRIVATE ${CMAKE_SOURCE_DIR}/src)
   endif()
 endif()
 

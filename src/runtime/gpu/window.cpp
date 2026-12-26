@@ -411,6 +411,7 @@ LRESULT CALLBACK wndproc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
     case WM_KEYDOWN:
     case WM_SYSKEYDOWN: {
       bool repeat = lp & (1 << 30);
+      if (!input_isolated() && game::ac_test_key(repeat)) return 0;
       if (wp == VK_F2) {
         if (!repeat && !dialog && !input_isolated()) ui::request_settings();
         return 0;

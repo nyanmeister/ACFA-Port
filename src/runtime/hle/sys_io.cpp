@@ -122,6 +122,17 @@ PadState read_port(u32 port, bool deliver = false) {
   if (port == 0) {
     // Keyboard, mouse and controller bindings (bindings.h; the keyboard is always there on port 0).
     s.connected = true;
+    // A cancelling press stays here until release, including triggers and extra buttons.
+    static bool cancelling = false;
+    if (game::ac_test_walking() || (cancelling && in.down)) {
+      cancelling = in.down != 0;
+      g_combo.suppress();
+      s.d2 = game::ac_test_pad(cancelling);
+      if (s.d2 == CIRCLE) s.press[5] = 255;
+      if (s.d2 == CROSS) s.press[6] = 255;
+      return s;
+    }
+    cancelling = false;
     bool enabled = deliver && xin && cfg().settings_combo && !online::in_room();
     u16 buttons = 0;
     bindings::PadOut k = bindings::sample(deliver, xin ? &in : nullptr, enabled ? &buttons : nullptr);

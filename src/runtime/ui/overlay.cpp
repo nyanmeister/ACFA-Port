@@ -27,6 +27,7 @@
 #include "common/settings_file.h"
 #include "runtime/bindings.h"
 #include "runtime/config.h"
+#include "runtime/game/frame_policy.h"
 #include "runtime/game/menu_mouse.h"
 #include "runtime/gamepads.h"
 #include "runtime/gpu/d3d11_device.h"
@@ -48,7 +49,7 @@ using Clock = std::chrono::steady_clock;
 enum class Kind { Choice, Action, Slider, Binding, Buttons };
 enum Id { kFps, kMode, kMonitor, kWindow, kFsResolution, kFsRefresh, kRenderScale, kGrade, kGradeStrength,
           kMouseMode, kSensitivityX, kSensitivityY, kInvertX, kInvertY, kArenaFixes, kSkipIntro, kPadBackground, kBind, kButtons,
-          kOnlinePlay, kPlayerName, kPort, kLocalSearch, kPlayers, kOnlineStatus, kDevice, kSetup, kForget, kZones, kZone, kCombo };
+          kOnlinePlay, kPlayerName, kPort, kLocalSearch, kPlayers, kOnlineStatus, kTryTest, kDevice, kSetup, kForget, kZones, kZone, kCombo };
 constexpr const char* kGrades[] = {"off", "horizon", "ember", "clarity"};
 
 struct Row {
@@ -199,6 +200,11 @@ std::atomic<s64> g_cancel_from{0}, g_cancel_to{0}, g_closed_at{0};  // steady-cl
 s64 ticks(Clock::time_point t) { return t.time_since_epoch().count(); }
 Clock::time_point after(Clock::time_point t, double seconds) {
   return t + std::chrono::duration_cast<Clock::duration>(std::chrono::duration<double>(seconds));
+}
+
+bool can_try_test() {
+  return !game::mission_running() && !online::in_room() &&
+         (g_behind == Behind::Install || (g_behind == Behind::Menu && game::ac_test_available()));
 }
 
 std::vector<Row> build_rows(int page) {
@@ -381,6 +387,13 @@ std::vector<Row> build_rows(int page) {
       r.help = "X is left and right. Y is up and down. Adjust with the arrow keys or D-pad. Applies to all controllers";
     }
   } else if (page == kControllersPage) {
+    Row& test = rows.emplace_back();
+    test.kind = Kind::Action;
+    test.id = kTryTest;
+    test.label = "TRY IN AC TEST";
+    test.enabled = can_try_test();
+    test.help = test.value_note = test.enabled ? "Close this screen and start AC TEST" :
+        game::mission_running() ? "You are in a mission" : "From the hub or the SYSTEM menu";
     auto* device = g_devices.empty() ? nullptr : &g_devices[g_selected];
     Row& choice = rows.emplace_back();
     choice.id = kDevice;
@@ -526,7 +539,7 @@ std::vector<Row> build_rows(int page) {
 // Layout: a 1280x720 canvas scaled uniformly to the window (as the game's own screens are).
 constexpr float kW = 1280, kH = 720;
 constexpr float kListTop = 128, kRowH = 37, kPitch = 46, kListBottom = 580;
-constexpr float kZonePitch = 41;  // six sliders end at 370, above LIVE INPUT
+constexpr float kControllerPitch = 41;  // six rows end at 370, above LIVE INPUT
 constexpr float kRowL = 76, kRowR = 1204;
 constexpr float kButtonsY = 590;
 constexpr int kVisibleRows = int((kListBottom - kListTop + kPitch - kRowH) / kPitch);  // 10
@@ -684,7 +697,14 @@ void finish_setup(bool save) {
   g_slot = 0;
 }
 
+void close_locked(bool try_test = false);
+
 void controller_action(Id id) {
+  if (id == kTryTest) {
+    if (can_try_test()) close_locked(true);
+    else rebuild();
+    return;
+  }
   if (id == kZones) {
     g_zones = true;
     g_focus = 0;
@@ -1046,12 +1066,13 @@ void open_locked(Behind behind) {
   LOG_I("ui", "PC SETTINGS opened");
 }
 
-void close_locked() {
+void close_locked(bool try_test) {
   if (g_state != State::Open) return;
   leave_controllers();
   apply_pending_display();  // a display choice not applied yet
   g_capturing = false;
   for (auto& s : g_suppress) s = g_pad_held;  // the closing press stays with the screen
+  if (try_test) game::request_ac_test(g_behind == Behind::Install);
   if (g_behind == Behind::Menu) {
     g_state = State::Closed;
     gpu::window_refresh_cursor();
@@ -1195,7 +1216,7 @@ Hit hit_test(int px, int py) {
         return h;
       }
   if (x < kRowL || x >= kRowR || y < kListTop) return h;
-  float pitch = g_zones ? kZonePitch : kPitch;
+  float pitch = g_page == kControllersPage ? kControllerPitch : kPitch;
   int vis = int((y - kListTop) / pitch);
   if (vis >= kVisibleRows || y - kListTop - vis * pitch >= kRowH) return h;
   int i = g_scroll + vis;
@@ -2282,7 +2303,7 @@ void draw(const Snapshot& s, u32 w, u32 h) {
   for (int v = 0; !setup && v < kVisibleRows && s.scroll + v < n; ++v) {
     int i = s.scroll + v;
     const Row& r = s.rows[size_t(i)];
-    float y0 = kListTop + float(v) * (zones ? kZonePitch : kPitch), y1 = y0 + kRowH, ym = (y0 + y1) / 2;
+    float y0 = kListTop + float(v) * (s.page == kControllersPage ? kControllerPitch : kPitch), y1 = y0 + kRowH, ym = (y0 + y1) / 2;
     bool focused = i == s.focus;
     bool bind = r.kind == Kind::Binding;
     float divider = bind || (s.page == kControllersPage && r.kind == Kind::Action) ? kBindDivider : 332;

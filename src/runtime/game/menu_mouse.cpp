@@ -29,6 +29,7 @@
 
 #include "ppu/ppu_recomp.h"
 #include "runtime/config.h"
+#include "runtime/game/ac_test.h"
 #include "runtime/game/frame_policy.h"
 #include "runtime/game/pc_settings_entry.h"
 #include "runtime/gpu/d3d11_device.h"
@@ -37,6 +38,7 @@
 #include "runtime/input.h"
 #include "runtime/log.h"
 #include "runtime/memory.h"
+#include "runtime/online/session.h"
 #include "runtime/sysdialog.h"
 #include "runtime/ui/overlay.h"
 
@@ -44,6 +46,7 @@ namespace rt::game {
 namespace {
 
 using ppu::Ctx;
+using ac_test::Menu;
 
 constexpr u32 kKeyMessage = 384;
 constexpr u32 kProbeCode = 0x58ff;  // no key of the game (its codes: 0x5810-0x5823 and a few more)
@@ -84,6 +87,9 @@ std::atomic<int> g_context{int(InputContext::Screen)};
 std::atomic<s64> g_mouse_at{0}, g_pad_at{0};  // last use of each (ms)
 std::atomic<s64> g_key_at{0};                 // last key pressed in a menu (hides the cursor, not mouse look)
 std::atomic<bool> g_cursor{false};             // menu cursor shown (window thread reads)
+std::atomic<Menu> g_top{Menu::None}, g_request{Menu::None};
+std::atomic<bool> g_cancelled{false};
+std::atomic<u16> g_button{0};
 
 // Mouse events from the window thread, handled on the game's main thread at its next frame.
 struct Event {
@@ -104,6 +110,11 @@ std::atomic<u16> g_hold{0};  // a direction held for a slider far from the curso
 // Main thread only.
 bool g_probing = false;
 u32 g_probe_dialog = 0;
+u32 g_probe_manager = 0, g_probe_scene = 0;
+bool g_probe_blocked = false;
+bool g_guard_pad = false, g_pad_ready = false;
+u32 g_press_dialog = 0;
+ac_test::Walk g_walk;
 bool g_mission_menu = false;
 u32 g_last_dialog = 0;
 // A menu that takes no keys for a moment stays a menu: CLIENT SELECT routes keys to no dialog for
@@ -164,9 +175,15 @@ bool probe_manager(Ctx& ctx, u32 mgr) {
       enabled = ppu::r32(e) == 1;
     }
   }
-  if (!listed || !enabled) return false;
-  if (call(ctx, vfunc(top, kDlgBusy), top) != 0) return false;
+  u32 busy = vfunc(top, kDlgBusy);
+  if (!listed || !enabled || !valid(busy, 8) || call(ctx, busy, top) != 0) {
+    g_probe_blocked = true;  // never drive a selector beneath a dialog that cannot take keys yet
+    return false;
+  }
   g_probe_dialog = top;
+  g_probe_manager = mgr;
+  // 0x57b660 keeps the selector in r30 across its three manager calls through 0x409c90.
+  if (ctx.lr == 0x57b6a4 || ctx.lr == 0x57b6c8 || ctx.lr == 0x57b6ec) g_probe_scene = u32(ctx.r[30]);
   return true;
 }
 
@@ -427,26 +444,126 @@ void drive_slider(float gx) {
   }
 }
 
+Menu top_menu(u32 dialog, ac_test::Buttons& buttons) {
+  if (!dialog) return Menu::None;
+  if (g_probe_blocked || !valid(dialog, kDlgFocus + 4) || !valid(g_probe_scene, 16)) return Menu::Other;
+  u32 arr = ppu::r32(dialog + kDlgChildren), n = ppu::r32(dialog + kDlgChildCount);
+  if (!n || n > 1024 || !valid(arr, 4 * n)) return Menu::Other;
+  for (u32 i = 0; i < n; ++i) {
+    u32 obj = ppu::r32(arr + 4 * i);
+    if (valid(obj, 8)) buttons.add(ppu::r32(obj + kObjId), obj);
+  }
+  return ac_test::recognize(g_probe_scene, g_probe_manager, buttons, [](u32 addr) {
+    return valid(addr) ? ppu::r32(addr) : 0xffffffffu;
+  });
+}
+
+const char* menu_name(Menu menu) {
+  switch (menu) {
+    case Menu::System: return "SYSTEM";
+    case Menu::Hub: return "hub";
+    case Menu::Acsis: return "ACSIS";
+    case Menu::Other: return "unknown dialog";
+    case Menu::None: return "mission";
+  }
+  return "?";
+}
+
+void stop_test(const char* reason) {
+  g_button = 0;
+  if (reason) LOG_W("game", "AC TEST: %s (waiting for %s, dialog 0x%x, scene %u vt 0x%x)", reason,
+                    menu_name(g_walk.expected), g_probe_dialog, valid(g_probe_scene, 8) ? ppu::r32(g_probe_scene + 4) : 0,
+                    valid(g_probe_scene) ? ppu::r32(g_probe_scene) : 0);
+  else LOG_I("game", "AC TEST: mission running");
+  g_walk = {};
+  g_request = Menu::None;
+}
+
+void drive_test(Ctx& ctx, Menu top, const ac_test::Buttons& buttons, u32 focus, s64 now) {
+  using ac_test::Action;
+  // While PC SETTINGS closes, the game reads an idle pad: a press made now would be lost.
+  if (ui::pad_mode() != ui::PadMode::Normal) return;
+  if (g_walk.expected == Menu::None && g_walk.previous == Menu::None) {
+    g_walk = {g_request.load(), Menu::None, now, now};
+    g_pad_ready = false;
+    LOG_I("game", "AC TEST: waiting for %s", menu_name(g_walk.expected));
+    g_waiting.clear();
+    g_drag = {};
+    g_hold = 0;
+    g_step_list = 0;
+    g_list_busy = 0;
+  }
+  {
+    std::lock_guard lk(g_mu);
+    g_events.clear();
+    g_presses.clear();
+  }
+  if (online::in_room()) return stop_test("online room");
+  if (sysdlg::active() || sysdlg::shown()) return stop_test("system dialog");
+  u32 target = top == Menu::Hub ? buttons.acsis : top == Menu::Acsis ? buttons.test : 0;
+  u32 id = top == Menu::Hub ? ac_test::kAcsis : ac_test::kTest;
+  bool mission = mission_running();
+  bool enabled = !mission && target && call(ctx, vfunc(target, kObjFocusable), target) != 0;
+  // A press can span pad reads, but never a change of dialog or focus.
+  if (g_button && (top != g_walk.previous || g_probe_dialog != g_press_dialog || now - g_walk.progress >= 70 ||
+                   (top != Menu::System && (!enabled || target != focus)))) g_button = 0;
+  if (g_cancelled) return stop_test("player input");
+  switch (g_walk.step(now, mission, top, target, enabled, focus, g_pad_ready)) {
+    case Action::Wait: return;
+    case Action::Done: return stop_test(nullptr);
+    case Action::Unexpected: return stop_test("unexpected dialog or unsafe scene");
+    case Action::Missing: return stop_test(id == ac_test::kAcsis ? "710 missing" : "906 missing");
+    case Action::Disabled: return stop_test(id == ac_test::kAcsis ? "710 disabled" : "906 disabled");
+    case Action::LostFocus: return stop_test("focus did not hold");
+    case Action::Stalled: return stop_test("no progress for 5s");
+    case Action::Timeout: return stop_test("30s timeout");
+    case Action::Focus:
+      LOG_I("game", "AC TEST: %s focus %u", menu_name(top), id);
+      call(ctx, vfunc(g_probe_dialog, kDlgSetFocus), g_probe_dialog, target);
+      return;
+    case Action::Circle:
+    case Action::Cross:
+      g_press_dialog = g_probe_dialog;
+      g_pad_ready = false;
+      if (top == Menu::System) LOG_I("game", "AC TEST: SYSTEM Circle");
+      else LOG_I("game", "AC TEST: %s Cross %u", menu_name(top), id);
+      g_button = top == Menu::System ? kCircle : kCross;
+      return;
+  }
+}
+
 // One frame of the menu mouse on the game's main thread (before the pads become key messages).
 void frame(Ctx& ctx) {
   u32 framework = u32(ctx.r[3]);
   g_mission_menu = false;
-  if (ui::is_open() || sysdlg::shown() || !valid(framework)) return;
+  g_guard_pad = false;
+  if (ui::is_open()) return;  // includes the install answer
+  g_guard_pad = ac_test_walking();
+  g_probe_blocked = false;
+  g_probe_dialog = g_probe_manager = g_probe_scene = 0;
+  if (sysdlg::shown() || !valid(framework)) {
+    g_top = Menu::None;
+    if (g_guard_pad) stop_test("system dialog or missing framework");
+    return;
+  }
   // Probe: which dialog takes keys now.
   u32 msg = (u32(ctx.r[1]) - 0x80) & ~15u;
   ppu::w32(msg, kKeyMessage);
   ppu::w32(msg + 4, kProbeCode);
-  g_probe_dialog = 0;
   g_probing = true;
   call(ctx, vfunc(framework, kFrameworkDispatch), framework, msg);
   g_probing = false;
   u32 dialog = g_probe_dialog;
+  ac_test::Buttons buttons;
+  Menu top = top_menu(dialog, buttons);
+  g_top = top;
   // A dialog that takes keys is a menu when an object has its focus or, where its scene moves the
   // selection itself and the dialog keeps none (TUNE), when it holds a list.
   u32 dlg_focus = dialog && valid(dialog + kDlgFocus) ? ppu::r32(dialog + kDlgFocus) : 0;
   bool menu = dialog && valid(dialog + kDlgFocus) && (dlg_focus != 0 || has_list(ctx, dialog));
   g_mission_menu = menu && mission_running();  // exclude the cursor grace period after closing
   s64 now = now_ms();
+  if (g_guard_pad) return drive_test(ctx, top, buttons, dlg_focus, now);
   if (menu) g_menu_seen = now;
   bool grace = !menu && InputContext(g_context.load()) == InputContext::Menu && now - g_menu_seen < kMenuGraceMs;
   InputContext c = menu || grace ? InputContext::Menu : mission_running() ? InputContext::Gameplay : InputContext::Screen;
@@ -595,6 +712,31 @@ InputContext input_context() { return InputContext(g_context.load(std::memory_or
 
 bool start_screen() { return gpu::display::movie_playing() || before_hub(); }
 
+bool ac_test_available() {
+  Menu top = g_top.load();
+  return top == Menu::System || top == Menu::Hub || top == Menu::Acsis;
+}
+
+void request_ac_test(bool from_install) {
+  Menu start = from_install ? Menu::System : g_top.load();
+  g_cancelled = false;
+  g_request = start;
+  LOG_I("game", "AC TEST: requested from %s", menu_name(start));
+}
+
+bool ac_test_walking() { return g_request != Menu::None; }
+
+bool ac_test_key(bool repeat) {
+  if (!ac_test_walking()) return false;
+  if (!repeat) g_cancelled = true;
+  return true;
+}
+
+u16 ac_test_pad(bool pressed) {
+  if (pressed) g_cancelled = true;
+  return g_cancelled ? 0 : g_button.load();
+}
+
 void menu_mouse_moved() {
   g_mouse_at = now_ms();
   if (input_context() == InputContext::Menu && input_has_focus()) g_cursor = true;  // at once; frame() agrees
@@ -669,6 +811,21 @@ void hook_menu_pads(Ctx& ctx, void (*orig)(Ctx&)) {
 
   u32 pad = r32(manager);
   if (!pad) return;
+  // The guest may have sampled the button before this frame's probe. Only let one edge
+  // through, and only while the probe still approves it. The two face buttons never repeat.
+  if (rt::game::g_guard_pad) {
+    using namespace rt::game;
+    u32 edge = r32(pad + 8);
+    g_pad_ready = !g_button && !edge && !r32(pad + 4);
+    if (ac_test::take_edge(edge, g_button != 0, g_cancelled)) {
+      g_button = 0;
+      LOG_I("game", "AC TEST: pad edge 0x%x", edge);
+    } else {
+      w32(pad + 8, 0);
+    }
+    w32(pad + 12, 0);
+    return;
+  }
   constexpr u32 mask = 0x003c030f;  // D-pad, triggers and left stick in 0x8adcc
   u32 held = r32(pad + 4) & mask;
   if (!held) return;

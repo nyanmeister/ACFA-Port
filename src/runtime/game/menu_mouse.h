@@ -16,6 +16,13 @@ InputContext input_context();
 // Start opens the hub's KEY GUIDE, so a confirm or back key must not press it (GitHub issue #6).
 bool start_screen();
 
+// PC SETTINGS starts a single walk. The window and pad reader consume input until it ends.
+bool ac_test_available();
+void request_ac_test(bool from_install);
+bool ac_test_walking();
+bool ac_test_key(bool repeat);
+u16 ac_test_pad(bool pressed);
+
 // Window thread: mouse activity over the client area (client pixels) while the mouse is free.
 void menu_mouse_moved();
 void menu_mouse_button(int button, bool down);  // 0 left, 1 right
