@@ -112,7 +112,7 @@ int g_client_w = 1280, g_client_h = 720;
 bool g_drag_slider = false;
 std::atomic<u16> g_suppress[4];
 u16 g_pad_held = 0;  // controller buttons held during the last poll (window thread)
-u16 g_open_buttons = 0;  // buttons already down when a shortcut opened the screen
+u16 g_open_buttons = 0;  // buttons already down when the screen opened
 // System dialogs wait for input from the window thread. Only the worker waits, and the window
 // thread takes the result in tick() before letting the page handle input again.
 using acfa::settings::Online;
@@ -1095,7 +1095,10 @@ void update_client_size();
 void open_locked(Behind behind) {
   g_behind = behind;
   if (behind != Behind::Install) g_page = kControllersPage;
-  g_open_buttons = behind == Behind::Install ? 0 : 0xffff;
+  // However the screen opens, a button still down from before must be let go before it counts:
+  // the press that chose PC SETTINGS in the SYSTEM menu, held a moment longer, started the
+  // selected row (TRY IN AC TEST, after a trip) the instant the screen opened.
+  g_open_buttons = 0xffff;
   update_client_size();
   g_state = State::Open;
   g_pending = {};

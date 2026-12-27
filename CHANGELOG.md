@@ -1,5 +1,20 @@
 # Changelog
 
+## 0.7.6-linux.15 (2026-12-26)
+
+- **GAME COLOUR and GAME HAZE on PC SETTINGS > DISPLAY.** The game's grey and brown are two of
+  its own settings. Its last drawing step keeps only 40% of the picture's colour: GAME COLOUR
+  puts part of it back (`+50%` is halfway to full colour). After the scene it lays light
+  scattering over each map, with numbers that differ per map: GAME HAZE thins it. Both default
+  to the game as shipped, apply from the next frame, and sit under the colour grade, which
+  still works on top. `[display] color_restore` and `haze`, `--color-restore`, `--haze`.
+- **Fixed: PC SETTINGS started AC TEST by itself.** After a trip to AC TEST, choosing PC
+  SETTINGS in the SYSTEM menu with a controller could go straight into the test again: the
+  button that chose it was still down when the screen opened and counted as a press on the
+  selected row. A button held at opening now has to be let go first.
+- For developers: `ACFA_FRAME_DUMP` writes one frame pass by pass, and four switches change
+  single fragment programs for a run (README, "Looking at a frame").
+
 ## 0.7.6-linux.14 (2026-12-26)
 
 - **TRY IN AC TEST goes straight to the test.** The row used to press its way through SYSTEM,
