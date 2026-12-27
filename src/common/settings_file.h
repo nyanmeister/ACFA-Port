@@ -42,6 +42,8 @@ struct Display {
   // Colour grade on the finished picture (gpu/d3d11_device.cpp): off = the game's own colours.
   std::string grade = "off";  // off | horizon | ember | clarity
   int grade_strength = 100;   // percent of the grade's full effect, 0 to 100
+  int color_restore = 0;      // percent of the colour removed by the game to put back
+  int haze = 100;             // percent of the map's haze to keep
 };
 bool grade_known(const std::string& name);
 constexpr int kRenderScaleMin = 50, kRenderScaleMax = 200;

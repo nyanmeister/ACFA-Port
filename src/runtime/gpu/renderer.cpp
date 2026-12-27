@@ -15,6 +15,7 @@
 #include <filesystem>
 #include <map>
 #include <mutex>
+#include <span>
 #include <thread>
 #include <unordered_map>
 
@@ -24,6 +25,7 @@
 #include "runtime/config.h"
 #include "runtime/game/key_guide.h"
 #include "runtime/gpu/frame_debug.h"
+#include "runtime/gpu/game_look.h"
 #include "runtime/gpu/gpu_timing.h"
 #include "runtime/gpu/render_targets.h"
 #include "runtime/gpu/submit.h"
@@ -614,11 +616,15 @@ struct VsEntry {
   ID3D11GeometryShader* positions = nullptr;
 };
 std::unordered_map<u64, VsEntry> g_vs;
+enum class GameLook { Unchecked, Unchanged, Adjust };
 struct PsEntry {
   ID3D11PixelShader* ps = nullptr;
   gpu::FpInfo info;
   u64 id = 0;
   const frame_debug::Experiment* experiment = nullptr;
+  const gpu::game_look::Haze* haze = nullptr;
+  int color_scale = -1;
+  GameLook look = GameLook::Unchecked;
   std::string source;
 };
 std::unordered_map<u64, PsEntry> g_ps;
@@ -728,7 +734,7 @@ const VsEntry* vertex_shader() {
   return memo = &(g_vs[h] = e);
 }
 
-const PsEntry* pixel_shader(const gpu::FpEnv& env, const u8* ucode, u32 max_bytes, u64 code_hash, u32 sp) {
+PsEntry* pixel_shader(const gpu::FpEnv& env, const u8* ucode, u32 max_bytes, u64 code_hash, u32 sp) {
   u64 h = fnv(&env, sizeof env, code_hash);
   auto it = g_ps.find(h);
   if (it != g_ps.end()) return &it->second;
@@ -770,6 +776,41 @@ const PsEntry* pixel_shader(const gpu::FpEnv& env, const u8* ucode, u32 max_byte
   if (!e.info.error.empty()) LOG_W("gpu", "fragment program not usable: %s", e.info.error.c_str());
   if (frame_debug::enabled()) e.source = std::move(src);
   return &g_ps.emplace(h, std::move(e)).first->second;
+}
+
+// Inline values are absent from the program hash. Cache only the slots on
+// the first draw, then work from the game's fresh values on every draw.
+void finish_constants(PsEntry& ps, float* fc, u32 n) {
+  bool first = ps.look == GameLook::Unchecked;
+  if (first) {
+    ps.color_scale = gpu::game_look::find_color_scale({fc, 4 * n});
+    ps.haze = gpu::game_look::find_haze(ps.id);
+    ps.look = ps.color_scale >= 0 || ps.haze ? GameLook::Adjust : GameLook::Unchanged;
+  }
+  bool color = ps.color_scale >= 0 && u32(ps.color_scale) < n;
+  bool haze = ps.haze && ps.haze->slot < n;
+  float y = 0, z = 0, blend = 0;
+  if (color) {
+    std::span<float, 4> scale(fc + 4 * ps.color_scale, 4);
+    y = scale[1];
+    z = scale[2];
+    gpu::game_look::restore_color(scale, cfg().color_restore.load());
+  }
+  if (haze) {
+    float& w = fc[4 * ps.haze->slot + ps.haze->component];
+    blend = w;
+    gpu::game_look::scale_haze(w, cfg().haze.load());
+  }
+  // ACFA_FP_CONST has the last word, including in the log and frame dumps.
+  if (ps.experiment)
+    for (const auto& [slot, v] : ps.experiment->constants)
+      if (slot < n) std::copy(v.begin(), v.end(), fc + 4 * slot);
+  if (first && color)
+    LOG_I("gpu", "game colour fp %016llx fc[%d].yz (%.3f, %.3f) -> (%.3f, %.3f)", (unsigned long long)ps.id,
+          ps.color_scale, y, z, fc[4 * ps.color_scale + 1], fc[4 * ps.color_scale + 2]);
+  if (first && haze)
+    LOG_I("gpu", "game haze fp %016llx fc[%u].%c %.3f -> %.3f", (unsigned long long)ps.id,
+          ps.haze->slot, "xyzw"[ps.haze->component], blend, fc[4 * ps.haze->slot + ps.haze->component]);
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -2116,7 +2157,7 @@ void flush_draw() {
     env.tex_dim[u] = u8(depth_compare(tex[u]) ? 5 : tex[u].cubemap ? 4 : tex[u].dim == 3 ? 3 : tex[u].dim == 1 ? 1 : 2);
   }
   tex_memo = true;
-  const PsEntry* ps = pixel_shader(env, ::ppu::mem() + fp_ea, max_bytes, code_hash, sp);
+  PsEntry* ps = pixel_shader(env, ::ppu::mem() + fp_ea, max_bytes, code_hash, sp);
   if (!ps->ps) return fr_drop("fragment program unusable");
 
   // Vertex data and indices.
@@ -2292,18 +2333,16 @@ void flush_draw() {
       g_sh.ib = geo.ib;
     }
   };
-  // One branch on the normal draw path. Apply overrides before the dirty
-  // comparison, and inspect after VS/IA binding even on draws without constants.
-  if (g_inspect_draws) {
+  // Apply player settings and overrides before the dirty comparison, and
+  // inspect after VS/IA binding even on draws without constants.
+  if (g_inspect_draws || ps->look != GameLook::Unchanged) {
     if (n) read_constants();
-    if (ps->experiment) {
-      for (const auto& [slot, v] : ps->experiment->constants)
-        if (slot < n) std::copy(v.begin(), v.end(), fc + 4 * slot);
-      if (ps->experiment->copy && env.tex_dim[0] == 5) smps[0] = sampler_state(sampler_desc(tex[0], false));
-    }
+    finish_constants(*ps, fc, n);
+    if (ps->experiment && ps->experiment->copy && env.tex_dim[0] == 5)
+      smps[0] = sampler_state(sampler_desc(tex[0], false));
     if (n) upload_constants();
     bind_draw();
-    if (frame_debug::capturing()) {
+    if (g_inspect_draws && frame_debug::capturing()) {
       frame_debug::Draw d{ps->id, vs->id, ps->source, {fc, 4 * n}, ps->info.reads_fog, prim, geo.count, geo.start,
                           geo.ib != nullptr, geo.topo == D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST, vs->positions, tex};
       for (u32 u = 0; u < 16; ++u) {

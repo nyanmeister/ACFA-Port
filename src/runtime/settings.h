@@ -29,6 +29,8 @@ void set_fullscreen_mode(int w, int h, int hz);  // 0, 0, 0: the desktop's
 void set_render_scale(int percent);  // the renderer picks it up at the next frame
 void set_grade(const std::string& name);
 void set_grade_strength(int percent);
+void set_color_restore(int percent);
+void set_haze(int percent);
 // Presenting thread: the initial choice (including command line overrides), then only changes.
 bool take_grade_change(std::string& name, int& percent);
 void set_monitor(const std::string& device);  // moves the game there (exclusive fullscreen: re-entered there)

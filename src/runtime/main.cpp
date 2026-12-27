@@ -211,6 +211,8 @@ int main(int argc, char** argv) {
     c.pacing = d.pacing;
     c.grade = d.grade;
     c.grade_strength = d.grade_strength;
+    c.color_restore = d.color_restore;
+    c.haze = d.haze;
     c.skip_intro = settings::game().skip_intro;
     c.fullscreen = d.mode == acfa::settings::Mode::Borderless;
     c.window_w = d.width;
@@ -238,6 +240,8 @@ int main(int argc, char** argv) {
       c.grade = v;
     }
     else if (a == "--grade-strength") c.grade_strength = std::clamp(std::atoi(next().c_str()), 0, 100);
+    else if (a == "--color-restore") c.color_restore = std::clamp(std::atoi(next().c_str()), 0, 100);
+    else if (a == "--haze") c.haze = std::clamp(std::atoi(next().c_str()), 0, 100);
     else if (a == "--fps") {
       std::string v = next();
       c.fps = v == "display" ? 0 : v == "uncapped" ? acfa::settings::kFpsUncapped : std::max(30.0, std::atof(v.c_str()));

@@ -260,6 +260,26 @@ void set_grade_strength(int percent) {
   LOG_I("settings", "grade strength %d%%", percent);
 }
 
+void set_color_restore(int percent) {
+  percent = std::clamp(percent, 0, 100);
+  {
+    std::lock_guard lk(g_mu);
+    cfg().color_restore = g_display.color_restore = percent;
+    update_file([&](acfa::Ini& ini) { ini.set("display", "color_restore", std::to_string(percent)); });
+  }
+  LOG_I("settings", "game colour %d%%", percent);
+}
+
+void set_haze(int percent) {
+  percent = std::clamp(percent, 0, 100);
+  {
+    std::lock_guard lk(g_mu);
+    cfg().haze = g_display.haze = percent;
+    update_file([&](acfa::Ini& ini) { ini.set("display", "haze", std::to_string(percent)); });
+  }
+  LOG_I("settings", "game haze %d%%", percent);
+}
+
 bool take_grade_change(std::string& name, int& percent) {
   if (!g_grade_changed.load()) return false;
   std::lock_guard lk(g_mu);

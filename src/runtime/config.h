@@ -24,6 +24,9 @@ struct Config {
   // After startup the window thread owns both values. The renderer reads them through settings::take_grade_change.
   std::string grade = "off";        // off | horizon | ember | clarity (--grade)
   int grade_strength = 100;         // percent of the grade's full effect (--grade-strength)
+  // The FIFO thread reads these when the game draws the corresponding pass.
+  std::atomic<int> color_restore{0};  // --color-restore
+  std::atomic<int> haze{100};         // --haze
   std::atomic<bool> pad_background{true};  // controllers drive the game while another window has the focus ([gamepad] background)
   std::atomic<bool> settings_combo{true};  // START + SELECT opens or closes PC SETTINGS
   std::vector<std::string> pad_ignore;     // controllers not read: lower-case parts of their names ([gamepad] ignore); set at startup

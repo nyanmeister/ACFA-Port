@@ -385,6 +385,15 @@ Ini load_or_create(const std::filesystem::path& file, std::vector<std::string>* 
       changed = true;
     }
   }
+  // Include the notes in existing settings files as well as new ones.
+  auto add_display = [&](const char* key, int value, const char* comment) {
+    if (ini.get("display", key)) return;
+    ini.set("display", key, std::to_string(value), comment);
+    changed = true;
+  };
+  const Display defaults;
+  add_display("color_restore", defaults.color_restore, "Put back 0 to 100 percent of the colour the game removes in its last step");
+  add_display("haze", defaults.haze, "Keep 0 to 100 percent of each map's haze");
   for (auto key : kDeadzoneKeys) {
     if (ini.get("gamepad", key)) continue;
     ini.set("gamepad", key, "0");
@@ -442,6 +451,15 @@ Display read_display(const Ini& ini) {
   d.monitor = ini.get_or("display", "monitor", "");
   if (std::string g = ini.get_or("display", "grade", "off"); grade_known(g)) d.grade = g;
   if (int v = std::atoi(ini.get_or("display", "grade_strength", "100").c_str()); v >= 0 && v <= 100) d.grade_strength = v;
+  auto percent = [&](const char* key, int& value) {
+    auto text = ini.get("display", key);
+    if (!text) return;
+    int v;
+    auto [end, error] = std::from_chars(text->data(), text->data() + text->size(), v);
+    if (error == std::errc{} && end == text->data() + text->size() && v >= 0 && v <= 100) value = v;
+  };
+  percent("color_restore", d.color_restore);
+  percent("haze", d.haze);
   std::string win = ini.get_or("display", "window", "1280x720");
   int w = 0, h = 0;
   if (std::sscanf(win.c_str(), "%dx%d", &w, &h) == 2 && w >= 640 && h >= 360 && w <= 16384 && h <= 16384) {
@@ -461,6 +479,8 @@ void write_display(Ini& ini, const Display& d) {
   ini.set("display", "monitor", d.monitor);
   ini.set("display", "grade", d.grade);
   ini.set("display", "grade_strength", std::to_string(d.grade_strength));
+  ini.set("display", "color_restore", std::to_string(d.color_restore));
+  ini.set("display", "haze", std::to_string(d.haze));
 }
 
 bool grade_known(const std::string& name) { return name == "off" || name == "horizon" || name == "ember" || name == "clarity"; }

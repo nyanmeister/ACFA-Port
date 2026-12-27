@@ -131,7 +131,7 @@ size_t Ini::section_end(const std::string& s) const {
   return end;
 }
 
-void Ini::set(const std::string& section, const std::string& key, const std::string& value) {
+void Ini::set(const std::string& section, const std::string& key, const std::string& value, const char* comment) {
   std::string s = lower(section), k = lower(key);
   for (auto it = lines_.rbegin(); it != lines_.rend(); ++it) {
     if (!(it->is_key && it->section == s && it->key == k)) continue;
@@ -154,6 +154,13 @@ void Ini::set(const std::string& section, const std::string& key, const std::str
     h.is_header = true;
     lines_.push_back(h);
     at = lines_.size();
+  }
+  if (comment) {
+    Line note;
+    note.raw = std::string("# ") + comment;
+    note.section = s;
+    lines_.insert(lines_.begin() + std::ptrdiff_t(at), std::move(note));
+    ++at;
   }
   Line l;
   l.raw = key + " = " + value;

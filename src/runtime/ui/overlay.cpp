@@ -48,7 +48,7 @@ using Clock = std::chrono::steady_clock;
 // ---------------------------------------------------------------------------------------------
 // Rows rebuilt from the live settings after every change.
 enum class Kind { Choice, Action, Slider, Binding, Buttons };
-enum Id { kFps, kMode, kMonitor, kWindow, kFsResolution, kFsRefresh, kRenderScale, kGrade, kGradeStrength,
+enum Id { kFps, kMode, kMonitor, kWindow, kFsResolution, kFsRefresh, kRenderScale, kGrade, kGradeStrength, kColorRestore, kHaze,
           kMouseMode, kSensitivityX, kSensitivityY, kInvertX, kInvertY, kArenaFixes, kSkipIntro, kKeyGuide, kPadBackground, kBind, kButtons,
           kOnlinePlay, kPlayerName, kPort, kLocalSearch, kPlayers, kOnlineStatus, kTryTest, kDevice, kPictures, kSetup, kForget, kZones, kZone, kCombo };
 constexpr const char* kGrades[] = {"off", "horizon", "ember", "clarity"};
@@ -335,16 +335,24 @@ std::vector<Row> build_rows(int page) {
     }
     grade.help = "Choose the colours of the picture. OFF keeps the game's own colours";
     rows.push_back(grade);
-    Row strength;
-    strength.kind = Kind::Slider;
-    strength.id = kGradeStrength;
-    strength.label = "GRADE STRENGTH";
-    strength.value = cfg().grade_strength;
-    strength.value_note = acfa::strprintf("%d %%", cfg().grade_strength);
-    strength.hi = 100;
-    strength.step = 5;
-    strength.help = "Set how much the chosen grade changes the colours";
-    rows.push_back(strength);
+    auto percent = [&](Id id, const char* label, int value, const std::string& note, const char* help) {
+      Row& slider = rows.emplace_back();
+      slider.kind = Kind::Slider;
+      slider.id = id;
+      slider.label = label;
+      slider.value = value;
+      slider.value_note = note;
+      slider.hi = 100;
+      slider.step = 5;
+      slider.help = help;
+    };
+    percent(kGradeStrength, "GRADE STRENGTH", cfg().grade_strength, acfa::strprintf("%d %%", cfg().grade_strength),
+            "Set how much the chosen grade changes the colours");
+    int color = cfg().color_restore.load(), haze = cfg().haze.load();
+    percent(kColorRestore, "GAME COLOUR", color, color == 0 ? "AS SHIPPED" : acfa::strprintf("+%d%%", color),
+            "The game removes most of the colour in its last step. Put some back in missions. No preview");
+    percent(kHaze, "GAME HAZE", haze, haze == 100 ? "AS SHIPPED" : acfa::strprintf("%d%%", haze),
+            "Lower this to thin the haze the game adds in missions. The effect varies by map. No preview");
   } else if (page == kGamePage) {  // optional changes to the game itself ([game])
     Row af;
     af.kind = Kind::Choice;
@@ -562,10 +570,11 @@ constexpr float kButtonsY = 590;
 constexpr int kVisibleRows = int((kListBottom - kListTop + kPitch - kRowH) / kPitch);  // 10
 constexpr float kSlotX[2] = {600, 905}, kSlotW = 290, kBindDivider = 466;  // binding rows: wider caption column
 constexpr float kArrowL = 472, kBarL = 505;
-// The two grade rows leave room for the picture on their right, even with MONITOR and REFRESH RATE.
+// The grade preview extends down beside the game sliders, but only the grade rows show it.
 bool grade_row(Id id) { return id == kGrade || id == kGradeStrength; }
+bool beside_preview(Id id) { return grade_row(id) || id == kColorRestore || id == kHaze; }
 constexpr float kGradeRowR = 838;
-float arrow_right(Id id) { return grade_row(id) ? kGradeRowR - 30 : 1054; }
+float arrow_right(Id id) { return beside_preview(id) ? kGradeRowR - 30 : 1054; }
 float bar_right(Id id) { return arrow_right(id) - 31; }
 constexpr float kTabY = 34, kTabH = 30;
 constexpr float kTabX[kPageCount] = {364, 474, 690, 828, 918, 1028}, kTabW[kPageCount] = {102, 208, 130, 82, 102, 176};
@@ -1001,6 +1010,10 @@ void apply_slider(Row& r, double v) {
     settings::set_render_scale(int(std::lround(v)));
   } else if (r.id == kGradeStrength) {
     settings::set_grade_strength(int(v));
+  } else if (r.id == kColorRestore) {
+    settings::set_color_restore(int(v));
+  } else if (r.id == kHaze) {
+    settings::set_haze(int(v));
   } else if (r.id == kZone) {
     if (!settings::set_deadzone(r.control, int(v))) toast("COULD NOT SAVE DEAD ZONE");
   }
@@ -1055,6 +1068,8 @@ void defaults() {
     settings::set_render_scale(100);
     settings::set_grade("off");
     settings::set_grade_strength(100);
+    settings::set_color_restore(0);
+    settings::set_haze(100);
   } else if (g_page == 1) {
     bindings::reset_defaults(bindings::Layer::Game);
     bindings::set_mouse(bindings::MouseSettings{});
@@ -1169,7 +1184,7 @@ void horizontal(int d) {
     case Kind::Action:
       break;
     case Kind::Slider:
-      if (r.id == kGradeStrength) {
+      if (r.id == kGradeStrength || r.id == kColorRestore || r.id == kHaze) {
         // A file or command line value can be between ticks. Move to the next one in this direction.
         double tick = r.value / r.step;
         apply_slider(r, (d > 0 ? std::floor(tick) + 1 : std::ceil(tick) - 1) * r.step);
@@ -1253,7 +1268,7 @@ Hit hit_test(int px, int py) {
   if (i >= list_rows()) return h;
   h.index = i;
   const Row& r = g_rows[size_t(i)];
-  if (grade_row(r.id) && x >= kGradeRowR) return h;
+  if (beside_preview(r.id) && x >= kGradeRowR) return h;
   h.what = Hit::Row;
   if (r.kind == Kind::Action) return h;
   if (r.kind == Kind::Binding) {
@@ -2688,7 +2703,7 @@ void draw(const Snapshot& s, u32 w, u32 h) {
     bool focused = i == s.focus;
     bool bind = r.kind == Kind::Binding;
     float divider = bind || (s.page == kControllersPage && r.kind == Kind::Action) ? kBindDivider : 332;
-    float right = grade_row(r.id) ? kGradeRowR : kRowR;
+    float right = beside_preview(r.id) ? kGradeRowR : kRowR;
     float arrow = arrow_right(r.id), bar = bar_right(r.id);
     if (focused) selected_fill(kRowL + 1, y0 + 1, bind ? divider : right - 1, y1 - 1);
     frame(kRowL, y0, right, y1, 0.55f, 0.28f);

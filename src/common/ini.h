@@ -24,8 +24,8 @@ class Ini {
   std::optional<std::string> get(const std::string& section, const std::string& key) const;
   std::string get_or(const std::string& section, const std::string& key, const std::string& fallback) const;
   // Sets an existing key's value in place, or adds the key at the end of its section (the section
-  // is created at the end of the file when missing).
-  void set(const std::string& section, const std::string& key, const std::string& value);
+  // is created at the end of the file when missing). Only new keys get the optional comment.
+  void set(const std::string& section, const std::string& key, const std::string& value, const char* comment = nullptr);
   bool remove(const std::string& section, const std::string& key);
   // The keys and values of a section in file order.
   std::vector<std::pair<std::string, std::string>> entries(const std::string& section) const;

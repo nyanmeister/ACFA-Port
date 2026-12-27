@@ -154,6 +154,7 @@ This leaves AC TEST’s **START MENU** prompt, **KEY ASSIGN**, tutorial pictures
 - Display mode, resolution, render scale (50–200 %) and frame rate (30, 60, 120, 144, your display's rate or uncapped) are set in the launcher or in game under **SYSTEM > PC SETTINGS**. Game speed is the same at every frame rate.
 - The launcher has presets for modest PCs and handhelds under **More...**.
 - In **SYSTEM > PC SETTINGS > DISPLAY**, adjust **COLOUR GRADE** and **GRADE STRENGTH** with the original colours on the left and your choice on the right. The preview shows a picture from your last mission or AC TEST, even after you restart the game. If there’s no picture yet, it shows the screen you came from. The cyan interface keeps its colours. Under `[display]` in `settings.ini`, set `grade` to `off`, `horizon`, `ember` or `clarity` and `grade_strength` to 0–100. Use `--grade` and `--grade-strength` for one run.
+- On the same page, **GAME COLOUR** puts back some of the colour the game takes out in its last step. Lower **GAME HAZE** to thin the haze over the map. How much difference you see varies by map. Both take effect on the next frame in a mission. The saved preview can’t show the change. Under `[display]` in `settings.ini`, both settings take values from 0 to 100. The defaults (`color_restore = 0` and `haze = 100`) keep the game as shipped. Try `--color-restore 50 --haze 50` for one run to put back half the missing colour and keep half the haze.
 - **SKIP INTRO** (PC SETTINGS > GAME, on by default; `--intro` plays it for one run) starts the game at the title screen, without the save notice, the logos and the opening movie. The opening movie still plays if you wait a minute at the title screen.
 - **ORDER MATCH AI FIXES** (PC SETTINGS > GAME, on by default) corrects slips in some ORDER MATCH opponents' AI scripts. They then fight as their scripts were written, and some are harder than on the PS3. Turn it OFF to play them as on the PS3.
 - In **SYSTEM > PC SETTINGS > ONLINE**, turning **ONLINE PLAY** on opens the UDP port immediately. The game asks once. **ONLINE NOW** shows ON with any local addresses supplied by the network helper, OFF, or the reason the port could not open. Turning play off closes the port. Changing **PLAYER NAME**, **PORT**, **PLAYERS** or **LOCAL SEARCH** while online restarts the connection and leaves your room.
@@ -199,7 +200,7 @@ Set these before launch, independently of dumping. Try one change at a time and 
 | --- | --- |
 | `ACFA_FP_SKIP=0123456789abcdef,0123456789abcde0` | Omit draws using these programs. SKIP wins over COPY. |
 | `ACFA_FP_COPY=0123456789abcdef` | Sample unit 0 at the draw's first texture coordinate and output that colour. Accepts comma-separated IDs. |
-| `ACFA_FP_CONST='0123456789abcdef:0:1,0,0,1;0123456789abcdef:2:0,0,0,0'` | Replace one or more four-float constants on every matching draw. |
+| `ACFA_FP_CONST='0123456789abcdef:0:1,0,0,1;0123456789abcdef:2:0,0,0,0'` | Replace one or more four-float constants on every matching draw, after GAME COLOUR and GAME HAZE. |
 | `ACFA_FOG_SCALE=0.5` | Halve the fog blend from the RSX fog factor. Use 0 to disable it or 1 for the original. Shaders computing haze from raw distance can still apply it. |
 
 ## Community
