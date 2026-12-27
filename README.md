@@ -15,7 +15,7 @@ Not affiliated with, endorsed or sponsored by FromSoftware, Ubisoft, Sony Intera
 - Full mouse support. By default the mouse works like a precise right stick, with raw input: your AC turns exactly as far as you move it. A camera mode is in PC SETTINGS. The mouse also works in the game's menus, including the ACSIS garage.
 - PC SETTINGS inside the game. An entry in the game's own SYSTEM menu, where HDD INSTALL was on the PS3: display, frame rate, mouse, keys and game options, all in game.
 
-<img width="2560" height="1440" alt="acfa_J345U43DN5" src="https://github.com/user-attachments/assets/9dbfee69-26c8-446a-929c-e58336b61894" />
+<img width="2560" height="1440" alt="AC:FA PC Settings" src="https://github.com/user-attachments/assets/5f06b190-9369-4ec8-9f20-35f95b99c769" />
 
 
 ## How it works
