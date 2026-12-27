@@ -121,6 +121,11 @@ u32 g_press_dialog = 0;
 ac_test::Walk g_walk;
 // Only the game thread that initiated the switch may redirect a script call.
 thread_local ac_test::Trip g_trip;
+// The direct way into AC TEST and the way back are covered in black, from the hub's change
+// until the test loads and from QUIT TEST until CONTROLLERS is open again: otherwise SYSTEM
+// fading back in, the ACSIS selector and the hub's own change show for a moment each.
+std::atomic<s64> g_cover_from{0};  // ms on now_ms(); 0 = no cover
+thread_local s64 g_cover_wanted_at = 0;
 bool g_drive = false;
 bool g_mission_menu = false;
 u32 g_last_dialog = 0;
@@ -757,6 +762,18 @@ void frame(Ctx& ctx) {
   u32 framework = u32(ctx.r[3]);
   g_mission_menu = false;
   g_drive = g_guard_pad = false;
+  {
+    s64 now = now_ms();
+    Phase p = g_trip.phase;
+    if (p == Phase::First || p == Phase::Loading || p == Phase::Leaving || p == Phase::Home) {
+      if (!g_cover_from.load(std::memory_order_relaxed)) g_cover_from = now;
+      g_cover_wanted_at = now;
+    } else if (g_cover_from.load(std::memory_order_relaxed) &&
+               (p == Phase::Playing || ui::is_open() || now - g_cover_wanted_at > 500)) {
+      // The settings open on the window thread a frame or two after the trip ends.
+      g_cover_from = 0;
+    }
+  }
   if (ui::is_open()) return;  // includes the install answer
   g_guard_pad = ac_test_walking();
   g_probe_blocked = false;
@@ -951,6 +968,11 @@ void frame(Ctx& ctx) {
 InputContext input_context() { return InputContext(g_context.load(std::memory_order_relaxed)); }
 
 bool start_screen() { return gpu::display::movie_playing() || before_hub(); }
+
+float ac_test_cover() {
+  s64 from = g_cover_from.load(std::memory_order_relaxed);
+  return from ? std::clamp(float(now_ms() - from) / 200.0f, 0.0f, 1.0f) : 0.0f;
+}
 
 bool ac_test_available() {
   Menu top = g_top.load();

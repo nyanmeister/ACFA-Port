@@ -2891,12 +2891,19 @@ bool render(ID3D11Device* dev, ID3D11DeviceContext* ctx, ID3D11Texture2D* backbu
   if (dialog && editing && (dv.kind == DialogView::Question || dv.kind == DialogView::Message))
     dv.heading = s.page == kControllersPage ? "CONTROLLERS" : "ONLINE PLAY";
   if (!dialog) s.preview = preview;
-  bool guide = layers != Layers::NoticeOnly && !page && guides.visible();
+  float cover = layers != Layers::NoticeOnly && !page ? game::ac_test_cover() : 0;
+  bool guide = layers != Layers::NoticeOnly && !page && cover <= 0 && guides.visible();
   bool notice = layers != Layers::Normal;
-  if (!page && !dialog && !guide && !notice) return false;
+  if (!page && !dialog && !guide && !notice && cover <= 0) return false;
   GuideText labels;
   if (guide) labels = resolve_guides(guides);
   auto draw_layers = [&] {
+    if (cover > 0) {
+      reset_transform();
+      set_canvas(canvas_for(int(w), int(h)));
+      color(0, cover);
+      fill_rect(-kW, -kH, 2 * kW, 2 * kH);  // past the canvas: a window may be wider or taller
+    }
     if (guide) {
       reset_transform();
       set_canvas(canvas_for(int(w), int(h)));

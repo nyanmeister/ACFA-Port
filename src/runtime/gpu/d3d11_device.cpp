@@ -24,6 +24,7 @@
 #include "runtime/gpu/window.h"
 #include "runtime/log.h"
 #include "runtime/settings.h"
+#include "runtime/game/menu_mouse.h"
 #include "runtime/ui/overlay.h"
 #ifndef _WIN32
 #include "runtime/linux/vkd3d_compile.h"
@@ -696,7 +697,7 @@ void present_texture(ID3D11ShaderResourceView* srv, u32 src_w, u32 src_h, const 
     resize_to_window();
     draw_picture(srv, src_w, src_h, ps);
     bool closing = window_close_requested(), drawn = false;
-    if (screen || guides.visible() || closing) {
+    if (screen || guides.visible() || closing || game::ac_test_cover() > 0) {
       ID3D11Texture2D* bb = nullptr;
       g_dev.swap->GetBuffer(0, __uuidof(ID3D11Texture2D), reinterpret_cast<void**>(&bb));
       if (bb) {

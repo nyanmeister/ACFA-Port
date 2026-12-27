@@ -1,5 +1,20 @@
 # Changelog
 
+## 0.7.6-linux.14 (2026-12-26)
+
+- **TRY IN AC TEST goes straight to the test.** The row used to press its way through SYSTEM,
+  the hub and ACSIS on screen. It now asks the game's own scene manager for the test, with no
+  button presses, and the picture stays black until the test loads (about 3 s instead of 5).
+  From the hub, SYSTEM or ACSIS; the menu walk remains as the fallback when a check fails, and
+  `ACFA_AC_TEST=walk` forces it.
+- **QUIT TEST brings CONTROLLERS back.** After a trip started from this row, leaving the test
+  returns to the menu the trip began in and reopens PC SETTINGS on CONTROLLERS with TRY IN AC
+  TEST selected, so the row, the test and the settings make a loop. RESTART and opening the
+  settings inside the test keep the trip.
+- **"Closing..." when the game is asked to quit.** Ctrl+Q or the window's close button shows a
+  small notice at once, until the window goes (the game takes a second or two to shut down).
+  It is drawn even when the game has stopped presenting pictures.
+
 ## 0.7.6-linux.13 (2026-12-26)
 
 - **Keyboard and mouse keep the KEY GUIDE while you are using them.** With a stick beside the

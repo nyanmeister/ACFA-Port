@@ -18,6 +18,8 @@ bool start_screen();
 
 // PC SETTINGS requests AC TEST. The window and pad reader consume input during entry.
 bool ac_test_available();
+// 0 to 1: how black the picture is while a direct trip to AC TEST or back changes scenes.
+float ac_test_cover();  // any thread
 void request_ac_test(bool from_install);
 bool ac_test_walking();
 bool ac_test_key(bool repeat);
