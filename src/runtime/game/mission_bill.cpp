@@ -53,7 +53,19 @@ void publish(Snapshot s) {
     std::lock_guard lock(g_snapshot_mutex);
     g_snapshot = s;
   }
-  if (const char* feed = std::getenv("ACFA_G13_FEED"); feed && *feed) write_line(feed, g13_line(s));
+  // Written in place, not by temp file and rename: a launcher that sandboxes the game binds this
+  // one file, and a bound file cannot be renamed over. The feed's reader tolerates a short read.
+  if (const char* feed = std::getenv("ACFA_G13_FEED"); feed && *feed) {
+    std::string line = g13_line(s);
+    if (FILE* file = std::fopen(feed, "wb")) {
+      std::fwrite(line.data(), 1, line.size(), file);
+      std::fclose(file);
+    } else {
+      static bool warned = false;
+      if (!warned) LOG_W("bill", "cannot write the G13 feed %s", feed);
+      warned = true;
+    }
+  }
   const char* path = std::getenv("ACFA_BILL_FILE");
   if (!path || !*path) return;
   write_line(path, s.valid ? strprintf("valid=1 est=%d t=%d repair=%lld ammo=%lld gross=%lld net=%lld rank=%c next=%lld\n",
