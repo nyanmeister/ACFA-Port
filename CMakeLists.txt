@@ -196,6 +196,8 @@ if(ACFA_GEN_SRC)
 endif()
 
 # Standalone logic tests also run in a checkout without generated game code.
+add_executable(acfa-mission-bill-test EXCLUDE_FROM_ALL tests/mission_bill_test.cpp)
+target_include_directories(acfa-mission-bill-test PRIVATE ${CMAKE_SOURCE_DIR}/src)
 add_executable(acfa-game-look-test EXCLUDE_FROM_ALL tests/game_look_test.cpp)
 target_include_directories(acfa-game-look-test PRIVATE ${CMAKE_SOURCE_DIR}/src)
 add_executable(acfa-pad-combo-test EXCLUDE_FROM_ALL tests/pad_combo_test.cpp)

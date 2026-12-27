@@ -186,6 +186,8 @@ If **TRY IN AC TEST** gets stuck, set `ACFA_AC_TEST=walk` before starting the ga
 
 ## Developer notes
 
+Set `ACFA_BILL_FILE=/tmp/acfa-bill` to publish a mission bill every second. `est=1` uses nominal objective rewards, `next` is the extra balance needed before the companion split for the next rank (zero at S), and `valid=0` means unavailable or finished.
+
 ### Looking at a frame
 
 Set `ACFA_FRAME_DUMP=/tmp/acfa-frames` in the game's environment before launch. Press **F9** or run `touch /tmp/acfa-frames/dump`. The renderer consumes the file at a flip and records through the next flip. Readback and PNG compression can stall the game. Each request gets a new `frame-001/`, `frame-002/`, etc.

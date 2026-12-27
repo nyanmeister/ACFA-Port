@@ -33,3 +33,8 @@
 0x0044d7d8 intro_enter             # boot: TitleScene's enter (queues the notice scene with a fade in)
 0x00a77000 hit_segment_leaf        # collision: segment against one node's triangles, pre-filtered (hit_filter.h)
 0x00a7c940 hit_sphere_leaf         # collision: sphere against a run of triangles, pre-filtered (hit_filter.h)
+0x0050ff88 bill_mission            # mission setup (r3 MissionSortieScene)
+0x0044eb20 bill_update             # sortie update (r3 AceSortieScene)
+0x0071cbf0 bill_ap                 # unscaled assembly AP at lr 0x88dce8
+0x0050f980 bill_result             # mission settlement (r4 completed result)
+0x0044f978 bill_exit               # sortie teardown, including abort
