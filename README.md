@@ -8,7 +8,7 @@ Not affiliated with, endorsed or sponsored by FromSoftware, Ubisoft, Sony Intera
 
 ## Highlights
 
-- Native, not emulated. The whole game runs as a 64-bit Windows program.
+- Native, not emulated. The whole game runs as a 64-bit Windows program. (Also supports Linux.)
 - Resolution options. The game draws at your screen's own resolution, in borderless, windowed or fullscreen.
 - Render scale from 50% to 200%.
 - High frame rates. 30, 60, 120, 144, your monitor's refresh rate or uncapped and the same game speed at every frame rate. Menus and movies stay at 60.
@@ -41,7 +41,7 @@ Nothing from the game is in this repository. Everything game-derived is generate
 ### Steps
 
 1. Download `ACFA-Port-<version>.zip` from [Releases](https://github.com/SulphurS16/ACFA-Port/releases/latest).
-2. Right click the zip, choose **Extract All...**, and pick a folder with enough space, for example 'C:\Games\ACFA-Port'.
+2. Right click the zip, choose **Extract All...**, and pick a folder on a drive with enough space, for example 'C:\Games\ACFA-Port'.
 3. Open that folder and start 'ACFA-Launcher.exe'.
 4. Under **Game folder**, choose the folder that contains 'PS3_GAME'.
 5. Optional: under **Game update**, choose the update file. If it is inside the game folder, the launcher fills it in by itself.
