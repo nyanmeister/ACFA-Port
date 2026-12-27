@@ -411,8 +411,10 @@ void draw(const Targets& t, const Draw& d, bool depth_written) {
   ++f.index;
   ++f.draws;
   f.programs.insert(d.fp);
-  if (full) {
-    ++f.full;
+  if (full) ++f.full;
+  // The full-screen test misses this game's post-processing rectangles (drawn as quads); a draw
+  // of one rectangle is cheap to record either way, so its program and constants are kept too.
+  if (full || d.count <= 6) {
     auto [it, first] = f.constants.try_emplace(d.fp);
     if (first) {
       f.save("fp-" + id_text(d.fp) + ".hlsl", d.source);
