@@ -100,7 +100,7 @@ enum class State { Closed, Open, Closing };
 std::recursive_mutex g_mu;
 std::atomic<State> g_state{State::Closed};
 std::atomic<bool> g_open_request{false};
-enum class Request { None, Open, Close, Back };
+enum class Request { None, Open, Close, Back, TestReturn };
 std::atomic<Request> g_shortcut{Request::None};
 int g_page = 0, g_focus = 0, g_slot = 0, g_scroll = 0;
 bool g_capturing = false;
@@ -399,8 +399,8 @@ std::vector<Row> build_rows(int page) {
     test.id = kTryTest;
     test.label = "TRY IN AC TEST";
     test.enabled = can_try_test();
-    test.help = test.value_note = test.enabled ? "Close this screen and start AC TEST" :
-        game::mission_running() ? "You are in a mission" : "From the hub or the SYSTEM menu";
+    test.help = test.value_note = test.enabled ? "Start AC TEST. Choose QUIT TEST to return here" :
+        game::mission_running() ? "You are in a mission" : "From the hub, SYSTEM or ACSIS";
     auto* device = g_devices.empty() ? nullptr : &g_devices[g_selected];
     Row& choice = rows.emplace_back();
     choice.id = kDevice;
@@ -1333,6 +1333,8 @@ void request_settings() {
   else if (game::input_context() != game::InputContext::Screen) g_shortcut = Request::Open;
 }
 
+void return_from_ac_test() { g_shortcut = Request::TestReturn; }
+
 void request_pad_back() {
   if (g_state == State::Open) g_shortcut = Request::Back;
 }
@@ -1548,7 +1550,10 @@ static void handle_shortcut() {
   }
   if (request == Request::None || !shortcut_allowed()) return;
   std::lock_guard<std::recursive_mutex> lk(g_mu);
-  if (request == Request::Open && g_state == State::Closed) {
+  if (request == Request::TestReturn) {
+    if (g_state == State::Closed && !game::mission_running() && game::ac_test_available())
+      open_locked(Behind::Menu);  // CONTROLLERS, first row, no install question to answer
+  } else if (request == Request::Open && g_state == State::Closed) {
     switch (game::input_context()) {
       case game::InputContext::Menu: open_locked(Behind::Menu); break;
       case game::InputContext::Gameplay: {
@@ -1747,7 +1752,7 @@ struct Gfx {
   Font *title = nullptr, *subtitle = nullptr, *label = nullptr, *value = nullptr, *small = nullptr, *help = nullptr, *tab = nullptr,
        *button = nullptr;
   // System dialogs: heading, wrapped text, list rows, dates, on-screen keys.
-  Font *dlg_title = nullptr, *body = nullptr, *row = nullptr, *date = nullptr, *key = nullptr;
+  Font *dlg_title = nullptr, *body = nullptr, *notice = nullptr, *row = nullptr, *date = nullptr, *key = nullptr;
   Font *guide = nullptr, *strip = nullptr, *cap = nullptr;
   ID3DDeviceContextState* state = nullptr;
 };
@@ -2175,6 +2180,7 @@ bool init_gfx(ID3D11Device* dev) {
   g_gfx.dlg_title = text_format(serif, 34, Weight::Normal, Align::Leading);
   g_gfx.body = text_format(sans, 19, Weight::Normal, Align::Leading);
   if (g_gfx.body) wrap_at_top(g_gfx.body);
+  g_gfx.notice = text_format(sans, 19, Weight::Normal, Align::Center);
   g_gfx.row = text_format(sans, 20, Weight::SemiBold, Align::Leading);
   g_gfx.date = text_format(sans, 16, Weight::Normal, Align::Trailing);
   g_gfx.key = text_format(sans, 18, Weight::SemiBold, Align::Center);
@@ -2182,7 +2188,7 @@ bool init_gfx(ID3D11Device* dev) {
   g_gfx.strip = text_format(sans, 17, Weight::SemiBold, Align::Leading);
   g_gfx.cap = text_format(sans, 15, Weight::SemiBold, Align::Center);
   if (!g_gfx.title || !g_gfx.subtitle || !g_gfx.label || !g_gfx.value || !g_gfx.small || !g_gfx.help || !g_gfx.tab || !g_gfx.button ||
-      !g_gfx.dlg_title || !g_gfx.body || !g_gfx.row || !g_gfx.date || !g_gfx.key ||
+      !g_gfx.dlg_title || !g_gfx.body || !g_gfx.notice || !g_gfx.row || !g_gfx.date || !g_gfx.key ||
       !g_gfx.guide || !g_gfx.strip || !g_gfx.cap)
     return false;
   LOG_I("ui", "PC SETTINGS drawing ready (%s; fonts %s / %s)", kBackendName, serif, sans);
@@ -2837,19 +2843,32 @@ void draw_dialog(const DialogView& v, u32 w, u32 h) {
   }
 }
 
+void draw_closing_notice(u32 w, u32 h) {
+  reset_transform();
+  set_canvas(canvas_for(int(w), int(h)));
+  constexpr float x = kW / 2, y = kH / 2;
+  color(0.04f, 0.92f);
+  fill_rect(x - 84, y - 30, x + 84, y + 30);
+  color(0.65f);
+  smooth_edges(true);  // a canvas unit can be less than one pixel
+  stroke_rect(x - 83.5f, y - 29.5f, x + 83.5f, y + 29.5f);
+  smooth_edges(false);
+  text("Closing...", g_gfx.notice, x - 84, y - 30, x + 84, y + 30, 0.94f);
+}
+
 }  // namespace
 
-void render(ID3D11Device* dev, ID3D11DeviceContext* ctx, ID3D11Texture2D* backbuffer, u32 w, u32 h,
-            GradePreview* preview, const game::Guides& guides) {
-  if (!backbuffer) return;
+bool render(ID3D11Device* dev, ID3D11DeviceContext* ctx, ID3D11Texture2D* backbuffer, u32 w, u32 h,
+            GradePreview* preview, const game::Guides& guides, Layers layers) {
+  if (!backbuffer) return false;
   if (!g_gfx.tried) {
     g_gfx.ok = init_gfx(dev);
     if (!g_gfx.ok) LOG_W("ui", "PC SETTINGS cannot be drawn (%s unavailable)", kBackendName);
   }
-  if (!g_gfx.ok) return;
+  if (!g_gfx.ok) return false;
   Snapshot s;
   bool page = false, editing = false;
-  {
+  if (layers != Layers::NoticeOnly) {
     std::lock_guard<std::recursive_mutex> lk(g_mu);
     State st = g_state.load();
     if (st != State::Closed) {
@@ -2868,12 +2887,13 @@ void render(ID3D11Device* dev, ID3D11DeviceContext* ctx, ID3D11Texture2D* backbu
   }
   if (s.rows.empty() && !s.closing) page = false;
   DialogView dv;
-  bool dialog = sysdlg::view(&dv);  // a system dialog: over the game (and over PC SETTINGS)
+  bool dialog = layers != Layers::NoticeOnly && sysdlg::view(&dv);
   if (dialog && editing && (dv.kind == DialogView::Question || dv.kind == DialogView::Message))
     dv.heading = s.page == kControllersPage ? "CONTROLLERS" : "ONLINE PLAY";
   if (!dialog) s.preview = preview;
-  bool guide = !page && guides.visible();
-  if (!page && !dialog && !guide) return;
+  bool guide = layers != Layers::NoticeOnly && !page && guides.visible();
+  bool notice = layers != Layers::Normal;
+  if (!page && !dialog && !guide && !notice) return false;
   GuideText labels;
   if (guide) labels = resolve_guides(guides);
   auto draw_layers = [&] {
@@ -2884,11 +2904,13 @@ void render(ID3D11Device* dev, ID3D11DeviceContext* ctx, ID3D11Texture2D* backbu
     }
     if (page) draw(s, w, h);
     if (dialog) draw_dialog(dv, w, h);
+    if (notice) draw_closing_notice(w, h);
   };
   ID3D11DeviceContext1* ctx1 = nullptr;
-  if (FAILED(ctx->QueryInterface(__uuidof(ID3D11DeviceContext1), reinterpret_cast<void**>(&ctx1)))) return;
+  if (FAILED(ctx->QueryInterface(__uuidof(ID3D11DeviceContext1), reinterpret_cast<void**>(&ctx1)))) return false;
   ID3DDeviceContextState* prev = nullptr;
   ctx1->SwapDeviceContextState(g_gfx.state, &prev);
+  bool drawn = false;
 #ifdef _WIN32
   IDXGISurface* surface = nullptr;
   ID2D1Bitmap1* target = nullptr;
@@ -2900,6 +2922,7 @@ void render(ID3D11Device* dev, ID3D11DeviceContext* ctx, ID3D11Texture2D* backbu
       g_gfx.dc->BeginDraw();
       draw_layers();
       HRESULT hr = g_gfx.dc->EndDraw();
+      drawn = SUCCEEDED(hr);
       if (FAILED(hr)) {
         if (preview) *preview = {};
         LOG_W("ui", "PC SETTINGS drawing failed (0x%08lx)", (unsigned long)hr);
@@ -2913,7 +2936,7 @@ void render(ID3D11Device* dev, ID3D11DeviceContext* ctx, ID3D11Texture2D* backbu
   if (image_for(dev, w, h)) {
     // The strip stays up across most menu frames. Reuse its texture until the resolved
     // inputs, rows, panel opacity, window size or layers change.
-    bool only_guides = guide && !dialog;
+    bool only_guides = guide && !dialog && !notice;
     if (!only_guides || g_gfx.cached_guide != labels) {
       cairo_save(g_gfx.cr);
       cairo_set_operator(g_gfx.cr, CAIRO_OPERATOR_CLEAR);
@@ -2925,11 +2948,13 @@ void render(ID3D11Device* dev, ID3D11DeviceContext* ctx, ID3D11Texture2D* backbu
       else g_gfx.cached_guide.reset();
     }
     composite(ctx, gpu::device().backbuffer_rtv);
+    drawn = true;
   }
 #endif
   ctx1->SwapDeviceContextState(prev, nullptr);
   if (prev) prev->Release();
   ctx1->Release();
+  return drawn;
 }
 
 }  // namespace rt::ui

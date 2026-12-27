@@ -75,8 +75,10 @@ All connected controllers play together as one pad. What a button does in a miss
 
 Press **START + SELECT** together or **F2** in a menu or mission (not while you are in an online room) to open **PC SETTINGS > CONTROLLERS**. Press either shortcut again to close. Missions pause while you adjust settings and resume when you close.
 
-From the hub, SYSTEM or the ACSIS selector, choose **TRY IN AC TEST** at the top of **CONTROLLERS** to fly your AC with the new settings.
-Press any key or controller button to cancel while the menus advance. In AC TEST, press **START + SELECT** or **F2** to adjust settings again.
+From the hub, SYSTEM or the ACSIS selector, choose **TRY IN AC TEST** at the top of **CONTROLLERS** to go straight to the test.
+In AC TEST, press **START + SELECT** or **F2** to adjust settings and keep flying. Choose **QUIT TEST** to return to **CONTROLLERS**, with **TRY IN AC TEST** selected.
+If the shortcut can't start the test directly, it follows the menus for you. Press any key or controller button to cancel while the menus advance. After a menu walk, **CONTROLLERS** reopens over ACSIS.
+
 Set **START + SELECT** to **OFF** (`[gamepad] settings_combo = off`) to remove the 150 ms wait for individual presses. F2 still works.
 
 **SYSTEM > PC SETTINGS > CONTROLLERS** lists connected controllers. Windows lists XInput and supported PlayStation controllers. Choose **DEAD ZONES** on either platform to ignore drift. Adjust each stick's X (left/right) and Y (up/down), L2 and R2 from 0% to 50% in 1% steps. The default is 0% for all six. The remaining travel scales smoothly to full. Each controller uses these settings before its inputs are combined with the others.
@@ -176,6 +178,10 @@ Files in `Saved Games\ARMORED CORE for Answer\mods` replace the game's files of 
 - **Other mods:** use the same folder layout as the game's `PS3_GAME\USRDIR`, for example `mods\bind\ingamescript.bnd`.
 
 The folder is read when the game starts. Remove the files to play with the game's own data again.
+
+## Troubleshooting
+
+If **TRY IN AC TEST** gets stuck, set `ACFA_AC_TEST=walk` before starting the game to use the menu walk every time.
 
 ## Community
 

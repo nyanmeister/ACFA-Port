@@ -34,6 +34,8 @@ void load_mission_preview();
 void save_mission_preview();
 // Presents `srv` (any size) scaled to the window.
 void present_texture(ID3D11ShaderResourceView* srv, u32 src_w, u32 src_h, const game::Guides& guides);
+// On the presenting thread, if no flip has shown the notice yet.
+void present_closing_notice();
 // Exclusive fullscreen (DXGI) in a display mode of the window's output (0: the desktop's
 // resolution / refresh rate). Carried out by the presenting thread before its next present;
 // re-entered when the window is in front again after DXGI left it (Alt+Tab).

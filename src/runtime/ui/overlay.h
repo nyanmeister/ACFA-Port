@@ -51,6 +51,7 @@ bool is_open();  // any thread
 void open_from_menu();
 // F2 or the controller shortcut. The window thread handles requests in tick().
 void request_settings();
+void return_from_ac_test();  // reopen CONTROLLERS on the window thread over an idle selector
 bool shortcut_allowed();
 void request_pad_back();  // START alone, once the combo window expires
 // A new install's first start (the game asks on its own whether to install to the HDD): the
@@ -77,7 +78,9 @@ u16 pad_suppressed(u32 port, u16 buttons);
 struct GradePreview {
   int x = 0, y = 0, w = 0, h = 0;
 };
-void render(ID3D11Device* dev, ID3D11DeviceContext* ctx, ID3D11Texture2D* backbuffer, u32 w, u32 h,
-            GradePreview* preview, const game::Guides& guides);
+// A replay of the last composed frame already contains all layers except the notice.
+enum class Layers { Normal, WithNotice, NoticeOnly };
+bool render(ID3D11Device* dev, ID3D11DeviceContext* ctx, ID3D11Texture2D* backbuffer, u32 w, u32 h,
+            GradePreview* preview, const game::Guides& guides, Layers layers);
 
 }  // namespace rt::ui

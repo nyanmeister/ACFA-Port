@@ -280,8 +280,7 @@ LRESULT CALLBACK wndproc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
   const bool overlay = dialog || ui::is_open();
   switch (msg) {
     case WM_CLOSE:
-      if (dialog) sysdlg::abort();  // answered as "back", so the game can go on to its exit
-      g_close = true;
+      if (!g_close.exchange(true) && dialog) sysdlg::abort();  // answered as "back", so the game can go on to its exit
       return 0;  // the runtime asks the game to exit first
     case WM_DESTROY:
       g_alive = false;

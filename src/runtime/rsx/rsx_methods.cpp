@@ -42,7 +42,10 @@ void semaphore_acquire(u32 ea, u32 value) {
   } clear;
   while (ppu::r32(ea) != value) {
     if (++spins < 256) _mm_pause();
-    else lv2::sleep_us(spins < 10000 ? 10 : 100);
+    else {
+      renderer_poll_close();
+      lv2::sleep_us(spins < 10000 ? 10 : 100);
+    }
     if (spins == 2000000) LOG_W("rsx", "semaphore acquire at 0x%08x waiting for 0x%x (have 0x%x)", ea, value, ppu::r32(ea));
   }
   renderer_guest_sync();  // data released with the semaphore may be read by the next commands

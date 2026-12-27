@@ -47,7 +47,7 @@ inline u32 dma_location(u32 handle) { return handle == 0xfeed0001 || handle == 0
 
 // Renderer hooks (implemented by the host renderer; called on the FIFO thread).
 void renderer_thread_init();
-void renderer_idle();
+void renderer_poll_close();
 void present_buffer(u32 id, const DisplayBuffer& b);
 void renderer_method(u32 reg_index, u32 arg, u32 count, u32 index);  // state/draw methods
 // A burst of SET_TRANSFORM_CONSTANT words (big-endian, as in the command buffer) starting at word

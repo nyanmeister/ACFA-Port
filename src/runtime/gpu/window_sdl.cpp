@@ -283,6 +283,12 @@ void on_focus(bool focused) {
   }
 }
 
+void request_close(bool dialog, bool shortcut) {
+  if (g_close.exchange(true)) return;
+  if (shortcut) LOG_I("input", "Ctrl+Q: quit requested");
+  if (dialog) sysdlg::abort();  // answered as "back", so the game can go on to its exit
+}
+
 void on_key(const SDL_KeyboardEvent& e, bool dialog, bool overlay) {
   if (e.down && !e.repeat && !input_isolated()) keyguide::note_keyboard_mouse();
   if (e.down && !input_isolated() && game::ac_test_key(e.repeat)) return;
@@ -315,12 +321,11 @@ void on_key(const SDL_KeyboardEvent& e, bool dialog, bool overlay) {
   // mouse (mouse look on, or another key pressed in the last 3 s): Ctrl and Q are controls there
   // by default (left weapon switch, overed boost), and the pause menu is one key away.
   const bool gameplay = game::input_context() == game::InputContext::Gameplay && !overlay;
-  if (vk == 'Q' && (e.mod & SDL_KMOD_CTRL) && !repeat) {
+  if (vk == 'Q' && (e.mod & SDL_KMOD_CTRL)) {
+    if (g_close) return;
     const bool keyboard_play = gameplay && (g_mouse_captured || std::chrono::steady_clock::now() - g_play_key_at < std::chrono::seconds(3));
-    if (!keyboard_play) {
-      LOG_I("input", "Ctrl+Q: quit requested");
-      if (dialog) sysdlg::abort();
-      g_close = true;
+    if (!repeat && !keyboard_play) {
+      request_close(dialog, true);
       return;
     }
   }
@@ -428,8 +433,7 @@ void on_event(const SDL_Event& e) {
   switch (e.type) {
     case SDL_EVENT_QUIT:
     case SDL_EVENT_WINDOW_CLOSE_REQUESTED:
-      if (dialog) sysdlg::abort();  // answered as "back", so the game can go on to its exit
-      g_close = true;
+      request_close(dialog, false);
       break;
     case SDL_EVENT_WINDOW_DESTROYED:
       g_alive = false;

@@ -22,6 +22,8 @@
 0x00ab2090 camera_follow           # the follow camera's eye / look-at point toward the frame's wanted ones (r3 camera, r5 wanted, f1 dt; spring 0xab14b8)
 0x0008ad48 menu_frame              # every frame: pads to key messages (menu mouse: probe, hover; menu_mouse.cpp)
 0x00068d90 menu_pads               # pad manager update (r3 manager, f1 dt): menu key repeat in missions
+0x00590908 ac_test_select         # Scr_SetNextScene: ACSIS's first selection (r3 manager, r4 key)
+0x00450f00 ac_test_quit           # AcTestScene: result 0 from the sortie (r3 scene)
 0x002d9248 menu_dispatch           # dialog manager: a key message to its top dialog (stops the menu mouse probe)
 0x002d9008 menu_dispatch_sys       # the system dialog manager's (same)
 0x00337670 key_guide_row           # KEY GUIDE panel or strip: set one pair of button pictures and action text

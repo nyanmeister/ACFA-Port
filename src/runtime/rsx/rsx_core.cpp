@@ -371,7 +371,7 @@ void fifo_thread() {
   std::vector<u32> call_stack;
   const bool trace_methods = cfg().trace_rsx != 0;  // --trace-rsx logs every method: no bulk paths
   init_method_kinds();
-  u32 idle = 0, last_put = ~0u;
+  u32 idle = 0, last_put = ~0u, active = 0;
   u64 idle_since = 0;
   for (;;) {
     u32 put = __builtin_bswap32(*ctrl_put);
@@ -385,13 +385,15 @@ void fifo_thread() {
       if (++idle < 64) {
         _mm_pause();
       } else {
-        renderer_idle();
+        renderer_poll_close();
         lv2::sleep_us(idle < 2000 ? 20 : 200);
       }
       continue;
     }
     if (idle) g_fifo_idle_us.fetch_add(lv2::system_time_us() - idle_since, std::memory_order_relaxed);
     idle = 0;
+    // A list can keep running (even jumping to itself) without a flip or an empty FIFO.
+    if (++active % 256 == 0) renderer_poll_close();
     u32 cmd = fifo_read(get);
     if ((cmd & 0xe0000003) == 0x20000000) {  // old jump
       flow('J', get, cmd & 0x1ffffffc);

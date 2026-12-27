@@ -2565,7 +2565,16 @@ void renderer_thread_init() {
   }
 }
 
-void renderer_idle() {}
+void renderer_poll_close() {
+  // The game can stop flipping as soon as it sees EXITGAME. Submit once, in order with any
+  // queued flips, without changing guest flip status or waiting on the window thread.
+  static bool queued = false;
+  if (queued || !g_have_device || !gpu::window_close_requested()) return;
+  queued = true;
+  gpu::rec().call([](ID3D11DeviceContext*) { gpu::present_closing_notice(); });
+  gpu::rec().flush();
+  shadow_reset();
+}
 
 // Frame pacing: intervals between presented frames, summarized every 5 s ("frame times" lines);
 // single frames of 100 ms or more are logged as stalls with their time, and the window reports

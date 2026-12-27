@@ -594,6 +594,55 @@ void save_mission_preview() {
   }
 }
 
+namespace {
+
+bool g_closing_shown = false;  // presenting thread
+
+void present(bool notice) {
+  HRESULT hr = g_dev.swap->Present(0, display::present_flags());
+  if (notice && !g_closing_shown && hr == S_OK) {
+    g_closing_shown = true;
+    LOG_I("ui", "closing notice shown");
+  }
+  display::after_present(g_dev.swap);
+}
+
+// Aspect-correct fit: the frame is scaled to the largest centred rectangle with its own
+// aspect ratio; the rest of the window stays black.
+void draw_picture(ID3D11ShaderResourceView* srv, u32 w, u32 h, ID3D11PixelShader* ps) {
+  const float black[4] = {0, 0, 0, 1};
+  g_dev.ctx->ClearRenderTargetView(g_dev.backbuffer_rtv, black);
+  if (!srv) return;  // quit before the first picture
+  float s = std::min(float(g_dev.width) / float(w), float(g_dev.height) / float(h));
+  float vw = std::floor(float(w) * s + 0.5f), vh = std::floor(float(h) * s + 0.5f);
+  D3D11_VIEWPORT fit{std::floor((float(g_dev.width) - vw) / 2), std::floor((float(g_dev.height) - vh) / 2), vw, vh, 0, 1};
+  blit(srv, g_dev.backbuffer_rtv, fit, ps);
+}
+
+}  // namespace
+
+void present_closing_notice() {
+  if (!g_dev.swap || g_closing_shown) return;
+  ID3D11Texture2D* bb = nullptr;
+  g_dev.swap->GetBuffer(0, __uuidof(ID3D11Texture2D), reinterpret_cast<void**>(&bb));
+  if (!bb) return;
+  auto* c = g_dev.ctx;
+  // FLIP_DISCARD has no persistent front picture. Restore either the composed copy (including
+  // settings, preview and guides) or the last game frame with the same grade and letterboxing.
+  if (g_have_ui_copy) {
+    c->CopyResource(bb, g_ui_copy);
+  } else {
+    ID3D11ShaderResourceView* srv = nullptr;
+    if (g_last) g_dev.dev->CreateShaderResourceView(g_last, nullptr, &srv);
+    draw_picture(srv, g_last_w, g_last_h, g_grade_ps ? g_grade_ps : g_plain_ps);
+    if (srv) srv->Release();
+  }
+  c->OMSetRenderTargets(0, nullptr, nullptr);
+  bool drawn = ui::render(g_dev.dev, c, bb, g_dev.width, g_dev.height, nullptr, {}, ui::Layers::NoticeOnly);
+  bb->Release();
+  if (drawn) present(true);
+}
+
 void present_texture(ID3D11ShaderResourceView* srv, u32 src_w, u32 src_h, const game::Guides& guides) {
   g_have_ui_copy = false;
   auto* c = g_dev.ctx;
@@ -645,21 +694,16 @@ void present_texture(ID3D11ShaderResourceView* srv, u32 src_w, u32 src_h, const 
   if (g_dev.swap) {
     update_exclusive();
     resize_to_window();
-    // Aspect-correct fit: the frame is scaled to the largest centred rectangle with its own
-    // aspect ratio; the rest of the window stays black.
-    float sx = float(g_dev.width) / float(src_w), sy = float(g_dev.height) / float(src_h), s = std::min(sx, sy);
-    float vw = std::floor(float(src_w) * s + 0.5f), vh = std::floor(float(src_h) * s + 0.5f);
-    D3D11_VIEWPORT fit{std::floor((float(g_dev.width) - vw) / 2), std::floor((float(g_dev.height) - vh) / 2), vw, vh, 0, 1};
-    const float black[4] = {0, 0, 0, 1};
-    c->ClearRenderTargetView(g_dev.backbuffer_rtv, black);
-    blit(srv, g_dev.backbuffer_rtv, fit, ps);
-    if (screen || guides.visible()) {
+    draw_picture(srv, src_w, src_h, ps);
+    bool closing = window_close_requested(), drawn = false;
+    if (screen || guides.visible() || closing) {
       ID3D11Texture2D* bb = nullptr;
       g_dev.swap->GetBuffer(0, __uuidof(ID3D11Texture2D), reinterpret_cast<void**>(&bb));
       if (bb) {
         c->OMSetRenderTargets(0, nullptr, nullptr);
         ui::GradePreview p;
-        ui::render(g_dev.dev, c, bb, g_dev.width, g_dev.height, g_preview ? &p : nullptr, guides);
+        drawn = ui::render(g_dev.dev, c, bb, g_dev.width, g_dev.height, g_preview ? &p : nullptr, guides,
+                           closing ? ui::Layers::WithNotice : ui::Layers::Normal);
         if (p.w > 2 && p.h > 0) {
           // Both draws map the whole picture to the same viewport. Leave a thin divider.
           D3D11_VIEWPORT vp{float(p.x), float(p.y), float(p.w), float(p.h), 0, 1};
@@ -688,8 +732,7 @@ void present_texture(ID3D11ShaderResourceView* srv, u32 src_w, u32 src_h, const 
         bb->Release();
       }
     }
-    g_dev.swap->Present(0, display::present_flags());
-    display::after_present(g_dev.swap);
+    present(closing && drawn);
   }
 }
 

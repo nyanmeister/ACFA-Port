@@ -23,6 +23,8 @@
 #include <bit>
 #include <chrono>
 #include <cmath>
+#include <cstdlib>
+#include <cstring>
 #include <deque>
 #include <mutex>
 #include <vector>
@@ -47,6 +49,8 @@ namespace {
 
 using ppu::Ctx;
 using ac_test::Menu;
+using ac_test::Phase;
+using ac_test::Step;
 
 constexpr u32 kKeyMessage = 384;
 constexpr u32 kProbeCode = 0x58ff;  // no key of the game (its codes: 0x5810-0x5823 and a few more)
@@ -115,6 +119,9 @@ bool g_probe_blocked = false;
 bool g_guard_pad = false, g_pad_ready = false;
 u32 g_press_dialog = 0;
 ac_test::Walk g_walk;
+// Only the game thread that initiated the switch may redirect a script call.
+thread_local ac_test::Trip g_trip;
+bool g_drive = false;
 bool g_mission_menu = false;
 u32 g_last_dialog = 0;
 // A menu that takes no keys for a moment stays a menu: CLIENT SELECT routes keys to no dialog for
@@ -444,8 +451,11 @@ void drive_slider(float gx) {
   }
 }
 
-Menu top_menu(u32 dialog, ac_test::Buttons& buttons) {
+u32 word(u32 addr) { return valid(addr) ? ppu::r32(addr) : 0xffffffffu; }
+
+Menu top_menu(u32 dialog, ac_test::Buttons& buttons, bool* changing = nullptr) {
   if (!dialog) return Menu::None;
+  if (g_probe_blocked && changing) *changing = true;
   if (g_probe_blocked || !valid(dialog, kDlgFocus + 4) || !valid(g_probe_scene, 16)) return Menu::Other;
   u32 arr = ppu::r32(dialog + kDlgChildren), n = ppu::r32(dialog + kDlgChildCount);
   if (!n || n > 1024 || !valid(arr, 4 * n)) return Menu::Other;
@@ -453,9 +463,7 @@ Menu top_menu(u32 dialog, ac_test::Buttons& buttons) {
     u32 obj = ppu::r32(arr + 4 * i);
     if (valid(obj, 8)) buttons.add(ppu::r32(obj + kObjId), obj);
   }
-  return ac_test::recognize(g_probe_scene, g_probe_manager, buttons, [](u32 addr) {
-    return valid(addr) ? ppu::r32(addr) : 0xffffffffu;
-  });
+  return ac_test::recognize(g_probe_scene, g_probe_manager, buttons, word, changing);
 }
 
 const char* menu_name(Menu menu) {
@@ -471,20 +479,209 @@ const char* menu_name(Menu menu) {
 
 void stop_test(const char* reason) {
   g_button = 0;
-  if (reason) LOG_W("game", "AC TEST: %s (waiting for %s, dialog 0x%x, scene %u vt 0x%x)", reason,
-                    menu_name(g_walk.expected), g_probe_dialog, valid(g_probe_scene, 8) ? ppu::r32(g_probe_scene + 4) : 0,
-                    valid(g_probe_scene) ? ppu::r32(g_probe_scene) : 0);
-  else LOG_I("game", "AC TEST: mission running");
+  if (reason) {
+    LOG_W("game", "AC TEST: %s (waiting for %s, dialog 0x%x, scene %u vt 0x%x)", reason,
+          menu_name(g_walk.expected), g_probe_dialog, valid(g_probe_scene, 8) ? ppu::r32(g_probe_scene + 4) : 0,
+          valid(g_probe_scene) ? ppu::r32(g_probe_scene) : 0);
+    g_trip = {};
+  } else {
+    g_trip.running();
+    LOG_I("game", "AC TEST: mission running");
+  }
   g_walk = {};
   g_request = Menu::None;
 }
 
-void drive_test(Ctx& ctx, Menu top, const ac_test::Buttons& buttons, u32 focus, s64 now) {
+// The menu pad routine and the scenes have different TOCs. Use the retail descriptors
+// with call() so the scene gets its own r2, stack frame and floating-point constants.
+constexpr u32 kSwitch = 0x127ad20, kSelect = 0x1285340, kSceneToc = 0x12fb940;
+
+bool scene(u32 at, u32 vt, u32 id) {
+  return valid(at, 16) && word(at) == vt && word(at + 4) == id;
+}
+
+bool idle(u32 at) { return valid(at, 32) && !word(at + 24) && !word(at + 28); }
+
+bool active_acsis(u32 hub, u32 manager) {
+  return scene(hub, ac_test::kHub, 100) && idle(hub) && word(hub + 80) == manager &&
+         word(hub + 20) == manager && scene(manager, ac_test::kManager, 2000) && word(manager + 12) == hub;
+}
+
+bool active_test() {
+  if (!active_acsis(g_trip.hub, g_trip.manager)) return false;
+  u32 test = word(g_trip.manager + 20);
+  return scene(test, ac_test::kTestScene, 1200) && word(test + 12) == g_trip.manager;
+}
+
+// recognize() checks the entire live selector path, dialog signature and online flags.
+// Check the destination separately. An inactive child has no parent until promotion.
+bool hub_target(u32 hub, Menu to, u32 target) {
+  if (!scene(hub, ac_test::kHub, 100) || !idle(hub) || !word(hub + 20) || word(target + 12) ||
+      word(kSwitch) != 0x456220 || word(kSwitch + 4) != kSceneToc) return false;
+  if (to == Menu::Hub) return word(hub + 72) == target && scene(target, ac_test::kSelector, 4600);
+  bool acsis = to == Menu::Acsis;
+  return word(hub + (acsis ? 80 : 84)) == target && scene(target, ac_test::kManager, acsis ? 2000 : 4601) &&
+         idle(target) && !word(target + 20);
+}
+
+bool test_target(u32 manager, u32 test) {
+  return idle(manager) && scene(test, ac_test::kTestScene, 1200) && !word(test + 12) &&
+         word(kSelect) == 0x590908 && word(kSelect + 4) == kSceneToc;
+}
+
+void log_switch(const char* route, u32 from, const char* name, u32 to) {
+  u32 current = word(from + 20);
+  u32 opd = word(from) == ac_test::kHub ? kSwitch : kSelect;
+  std::string details;
+  if (opd == kSelect) details = acfa::strprintf(" map 0x%x", word(from + 84));
+  if (word(to) == ac_test::kManager)
+    details += acfa::strprintf(" child 0x%x pending 0x%x flag %u", word(to + 20), word(to + 24), word(to + 28));
+  LOG_I("game", "AC TEST: %s 0x%x (id %u vt 0x%x) current 0x%x (id %u vt 0x%x) pending 0x%x flag %u"
+        " -> %s 0x%x (id %u vt 0x%x parent 0x%x)%s fn 0x%x toc 0x%x",
+        route, from, word(from + 4), word(from), current, current ? word(current + 4) : 0, current ? word(current) : 0,
+        word(from + 24), word(from + 28), name, to, to ? word(to + 4) : 0, to ? word(to) : 0, to ? word(to + 12) : 0,
+        details.c_str(), word(opd), word(opd + 4));
+}
+
+void fallback(Menu start, const char* reason) {
+  LOG_I("game", "AC TEST: walk from %s (%s)", menu_name(start), reason);
+  g_walk = {start, Menu::None, g_walk.started, now_ms()};
+  g_pad_ready = false;
+}
+
+void select_test(Ctx& ctx) {
+  u32 self = u32(ctx.r[3]);
+  if (g_trip.phase != Phase::First || self != g_trip.manager || !valid(self, 88)) return;
+  u32 key = u32(ctx.r[4]), test = ac_test::test_child(self, word);
+  bool checked = active_acsis(g_trip.hub, self) && !word(self + 20) && test_target(self, test) &&
+                 !g_cancelled && !online::in_room() && !sysdlg::active() && !mission_running() &&
+                 now_ms() - g_walk.started < 30000;
+  Step step = g_trip.select(self, word(self + 4), key, checked);
+  if (step == Step::Rewrite) {
+    log_switch("rewrite 2001 -> 2008, ACSIS", self, "AC TEST", test);
+    ctx.r[4] = ac_test::kTestKey;
+  } else if (step == Step::Walk) {
+    log_switch("rejected first selection, ACSIS", self, "key 2008", test);
+    fallback(Menu::Acsis, "first selection or child map check failed");
+  }
+}
+
+void quit_test(u32 self) {
+  if (g_trip.phase != Phase::Playing || !scene(self, ac_test::kTestScene, 1200) ||
+      word(self + 12) != g_trip.manager || word(g_trip.manager + 20) != self) return;
+  g_trip.quit(now_ms());
+  LOG_I("game", "AC TEST: QUIT TEST, waiting for ACSIS");
+}
+
+u32 probe_hub(Menu top) {
+  u32 parent = word(g_probe_scene + 12);
+  return top == Menu::Hub ? parent : word(parent + 12);
+}
+
+void drive_back(Ctx& ctx, Menu top, s64 now) {
+  auto& t = g_trip;
+  bool mission = mission_running();
+  bool checked = !online::in_room() && !sysdlg::active() && !sysdlg::shown() && now - t.quit_at < 30000;
+  // The sortie and its PAUSE dialog can still be on screen during teardown.
+  if (t.phase == Phase::Leaving) {
+    checked = checked && active_acsis(t.hub, t.manager);
+    if (mission || active_test() || !idle(t.manager)) top = Menu::None;
+  } else {
+    checked = checked && scene(t.hub, ac_test::kHub, 100);
+    if (!idle(t.hub)) top = Menu::None;
+  }
+  if (top != Menu::None) {
+    checked = checked && top != Menu::Other && probe_hub(top) == t.hub;
+    if (top == Menu::Acsis) checked = checked && word(g_probe_scene + 12) == t.manager;
+    else checked = checked && word(t.hub + 20) == t.original_child;
+  }
+  if (checked && t.phase == Phase::Leaving && top == Menu::Acsis && t.return_through_hub() &&
+      !hub_target(t.hub, t.origin, t.original_child)) {
+    log_switch("return stopped, hub", t.hub, menu_name(t.origin), t.original_child);
+    t = {};
+    return;
+  }
+  switch (t.back(mission, top, checked)) {
+    case Step::Return:
+      log_switch("return, hub", t.hub, menu_name(t.origin), t.original_child);
+      call(ctx, kSwitch, t.hub, t.original_child);
+      break;
+    case Step::Open:
+      LOG_I("game", "AC TEST: reopening CONTROLLERS over %s", menu_name(top));
+      ui::return_from_ac_test();
+      break;
+    case Step::Stop:
+      LOG_W("game", "AC TEST: return stopped (unexpected scene or timeout, dialog 0x%x)", g_probe_dialog);
+      break;
+    default: break;
+  }
+}
+
+void drive_direct(Ctx& ctx, Menu top, bool changing, bool enabled, bool mission, s64 now) {
+  auto& t = g_trip;
+  if (mission) {
+    if (t.phase != Phase::Loading || !active_test()) return stop_test("unexpected mission");
+    return stop_test(nullptr);
+  }
+  if (now - g_walk.started >= 30000) return stop_test("30s timeout");
+  if (t.phase == Phase::Loading) {
+    if (!active_acsis(t.hub, t.manager) || (top != Menu::None && top != Menu::Acsis && !changing))
+      return stop_test("unexpected scene on entry");
+    return;
+  }
+  if (!g_pad_ready) return;
+  bool first = t.phase == Phase::First;
+  if (first && !idle(t.hub)) return;
+  if (first && !changing && top != Menu::None && top != t.origin &&
+      (top != Menu::Acsis || !active_acsis(t.hub, t.manager) || word(g_probe_scene + 12) != t.manager))
+    return stop_test("unexpected scene before ACSIS");
+  const char* mode = std::getenv("ACFA_AC_TEST");
+  bool force = mode && !std::strcmp(mode, "walk");
+  bool selector = top == Menu::Acsis;
+  bool recognized = selector || top == Menu::Hub || top == Menu::System;
+  u32 hub = recognized && !force ? probe_hub(top) : 0;
+  u32 manager = hub ? word(hub + 80) : 0;
+  u32 test = selector && manager && !first ? ac_test::test_child(manager, word) : 0;
+  bool checked = !first && !force && recognized && (top == Menu::System || enabled) &&
+                 (selector ? test_target(manager, test) : hub_target(hub, Menu::Acsis, manager));
+  switch (t.enter(top, changing, checked, force)) {
+    case Step::Hub:
+      t.hub = hub;
+      t.manager = manager;
+      t.original_child = word(hub + 20);
+      log_switch("direct, hub", hub, "ACSIS", manager);
+      call(ctx, kSwitch, hub, manager);
+      return;
+    case Step::Test:
+      t.hub = hub;
+      t.manager = manager;
+      log_switch("direct, ACSIS", manager, "key 2008", test);
+      call(ctx, kSelect, manager, ac_test::kTestKey);
+      return;
+    case Step::Walk: {
+      if (!force && !first && recognized) {
+        if (selector) log_switch("rejected direct, ACSIS", manager, "key 2008", test);
+        else log_switch("rejected direct, hub", hub, "ACSIS", manager);
+      }
+      const char* reason = "scene or descriptor check failed";
+      if (force) reason = "ACFA_AC_TEST=walk";
+      else if (first) reason = "selector already current";
+      else if (!recognized || top != t.origin) reason = "unexpected selector";
+      else if (!enabled && top != Menu::System) reason = "button missing or disabled";
+      fallback(first ? Menu::Acsis : t.origin, reason);
+      return;
+    }
+    default: return;
+  }
+}
+
+void drive_test(Ctx& ctx, Menu top, const ac_test::Buttons& buttons, u32 focus, bool changing, s64 now) {
   using ac_test::Action;
   // While PC SETTINGS closes, the game reads an idle pad: a press made now would be lost.
   if (ui::pad_mode() != ui::PadMode::Normal) return;
   if (g_walk.expected == Menu::None && g_walk.previous == Menu::None) {
     g_walk = {g_request.load(), Menu::None, now, now};
+    g_trip = {g_walk.expected};
     g_pad_ready = false;
     LOG_I("game", "AC TEST: waiting for %s", menu_name(g_walk.expected));
     g_waiting.clear();
@@ -507,7 +704,9 @@ void drive_test(Ctx& ctx, Menu top, const ac_test::Buttons& buttons, u32 focus, 
   // A press can span pad reads, but never a change of dialog or focus.
   if (g_button && (top != g_walk.previous || g_probe_dialog != g_press_dialog || now - g_walk.progress >= 70 ||
                    (top != Menu::System && (!enabled || target != focus)))) g_button = 0;
-  if (g_cancelled) return stop_test("player input");
+  auto& t = g_trip;
+  if (g_cancelled && t.phase != Phase::Loading) return stop_test("player input");
+  if (t.phase != Phase::Walking) return drive_direct(ctx, top, changing, enabled, mission, now);
   switch (g_walk.step(now, mission, top, target, enabled, focus, g_pad_ready)) {
     case Action::Wait: return;
     case Action::Done: return stop_test(nullptr);
@@ -523,6 +722,10 @@ void drive_test(Ctx& ctx, Menu top, const ac_test::Buttons& buttons, u32 focus, 
       return;
     case Action::Circle:
     case Action::Cross:
+      if (top == Menu::Acsis) {
+        t.hub = probe_hub(top);
+        t.manager = word(g_probe_scene + 12);
+      }
       g_press_dialog = g_probe_dialog;
       g_pad_ready = false;
       if (top == Menu::System) LOG_I("game", "AC TEST: SYSTEM Circle");
@@ -532,11 +735,28 @@ void drive_test(Ctx& ctx, Menu top, const ac_test::Buttons& buttons, u32 focus, 
   }
 }
 
+// The probe is made in 0x8ad48. The pad update immediately follows at 0x8ad94.
+// Re-read the selector there, before any key messages can be dispatched.
+void drive_at_pads(Ctx& ctx) {
+  if (!g_drive) return;
+  g_drive = false;
+  ac_test::Buttons buttons;
+  bool changing = false;
+  Menu top = top_menu(g_probe_dialog, buttons, &changing);
+  g_top = top;
+  if (ac_test_walking()) {
+    u32 focus = g_probe_dialog && valid(g_probe_dialog + kDlgFocus) ? word(g_probe_dialog + kDlgFocus) : 0;
+    drive_test(ctx, top, buttons, focus, changing, now_ms());
+  } else {
+    drive_back(ctx, changing ? Menu::None : top, now_ms());
+  }
+}
+
 // One frame of the menu mouse on the game's main thread (before the pads become key messages).
 void frame(Ctx& ctx) {
   u32 framework = u32(ctx.r[3]);
   g_mission_menu = false;
-  g_guard_pad = false;
+  g_drive = g_guard_pad = false;
   if (ui::is_open()) return;  // includes the install answer
   g_guard_pad = ac_test_walking();
   g_probe_blocked = false;
@@ -544,6 +764,10 @@ void frame(Ctx& ctx) {
   if (sysdlg::shown() || !valid(framework)) {
     g_top = Menu::None;
     if (g_guard_pad) stop_test("system dialog or missing framework");
+    else if (g_trip.phase == Phase::Leaving || g_trip.phase == Phase::Home) {
+      LOG_W("game", "AC TEST: return stopped (system dialog or missing framework)");
+      g_trip = {};
+    }
     return;
   }
   // Probe: which dialog takes keys now.
@@ -554,6 +778,10 @@ void frame(Ctx& ctx) {
   call(ctx, vfunc(framework, kFrameworkDispatch), framework, msg);
   g_probing = false;
   u32 dialog = g_probe_dialog;
+  if (g_guard_pad) {
+    g_drive = true;
+    return;
+  }
   ac_test::Buttons buttons;
   Menu top = top_menu(dialog, buttons);
   g_top = top;
@@ -563,7 +791,6 @@ void frame(Ctx& ctx) {
   bool menu = dialog && valid(dialog + kDlgFocus) && (dlg_focus != 0 || has_list(ctx, dialog));
   g_mission_menu = menu && mission_running();  // exclude the cursor grace period after closing
   s64 now = now_ms();
-  if (g_guard_pad) return drive_test(ctx, top, buttons, dlg_focus, now);
   if (menu) g_menu_seen = now;
   bool grace = !menu && InputContext(g_context.load()) == InputContext::Menu && now - g_menu_seen < kMenuGraceMs;
   InputContext c = menu || grace ? InputContext::Menu : mission_running() ? InputContext::Gameplay : InputContext::Screen;
@@ -582,6 +809,19 @@ void frame(Ctx& ctx) {
       gpu::window_request_mouse_capture(playing);
     }
     gpu::window_refresh_cursor();
+  }
+  if (g_trip.phase == Phase::Playing) {
+    if (g_trip.back(mission_running(), top, active_test()) == Step::Stop) {
+      LOG_W("game", "AC TEST: trip stopped (left the test unexpectedly)");
+      g_trip = {};
+    }
+  } else if (g_trip.phase == Phase::Leaving || g_trip.phase == Phase::Home) {
+    g_drive = g_guard_pad = true;
+    g_waiting.clear();
+    std::lock_guard lk(g_mu);
+    g_events.clear();
+    g_presses.clear();
+    return;
   }
   std::deque<Event> events;
   {
@@ -793,6 +1033,16 @@ void menu_pad_bits(u16* d1, u16* d2) {
 
 namespace ppu {
 
+void hook_ac_test_select(Ctx& ctx, void (*orig)(Ctx&)) {
+  rt::game::select_test(ctx);
+  orig(ctx);
+}
+
+void hook_ac_test_quit(Ctx& ctx, void (*orig)(Ctx&)) {
+  rt::game::quit_test(u32(ctx.r[3]));
+  orig(ctx);
+}
+
 // 0x8ad48, every frame on the main thread: the menu mouse first, then the pads become messages.
 void hook_menu_frame(Ctx& ctx, void (*orig)(Ctx&)) {
   rt::game::frame(ctx);
@@ -806,6 +1056,7 @@ void hook_menu_pads(Ctx& ctx, void (*orig)(Ctx&)) {
   u32 manager = u32(ctx.r[3]);
   double ticks = ctx.f[1] * 60.0;
   bool menu_frame = u32(ctx.lr) == 0x8ad98;
+  if (menu_frame) rt::game::drive_at_pads(ctx);
   orig(ctx);
   if (!menu_frame) return;
 
