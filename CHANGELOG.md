@@ -1,5 +1,18 @@
 # Changelog
 
+## 0.7.6-linux.16 (2026-12-27)
+
+- **The mission's bill, while you fly.** The game works out pay, ammunition, repairs and rank
+  only when a mission ends. The port now does the same sums once a second from the live armor,
+  ammunition and clock (solo and with an AI companion; not online, not in AC TEST or ORDER
+  MATCH), and when the mission ends it logs its last figures beside the game's own result,
+  line by line (`bill check ... match` or `differs`). Rewards that depend on counted
+  objectives are marked estimated. Nothing is drawn in the game: with `ACFA_G13_FEED=<file>`
+  the bill goes out as a g13pad health feed line (armor, the rank the pay would earn with the
+  net pay, ammunition, repairs), with `ACFA_BILL_FILE=<file>` as plain `key=value` text.
+- `--runs <dir>` puts the run folders somewhere other than `<data>/runs`, for test copies that
+  share a data folder with an installed game.
+
 ## 0.7.6-linux.15 (2026-12-26)
 
 - **GAME COLOUR and GAME HAZE on PC SETTINGS > DISPLAY.** The game's grey and brown are two of

@@ -146,13 +146,18 @@ int main(int argc, char** argv) {
   // shared settings file for a run (tests).
   fs::path data = root / "local", user;
   std::string settings_override;
+  fs::path runs;
   for (int i = 1; i + 1 < argc; ++i) {
     std::string a = argv[i];
     if (a == "--data") data = fs::absolute(argv[i + 1]);
     else if (a == "--user") user = fs::absolute(argv[i + 1]);
     else if (a == "--settings") settings_override = argv[i + 1];
     else if (a == "--keep-runs") c.keep_runs = unsigned(std::strtoul(argv[i + 1], nullptr, 10));
+    else if (a == "--runs") runs = fs::absolute(argv[i + 1]);
   }
+  // --runs: another place for the run folders. Test copies that share --data with an installed
+  // game use it, so that the installed game's --keep-runs does not count (and delete) theirs.
+  if (runs.empty()) runs = data / "runs";
   c.data_dir = data.string();
   // The user's game folder: by default the disc folder inside the current directory; the first
   // line of <data>\config\disc_root.txt names another one; --disc overrides both.
@@ -185,12 +190,12 @@ int main(int argc, char** argv) {
   gmtime_s(&tm, &now);
   char stamp[32];
   std::strftime(stamp, sizeof stamp, "%Y%m%d-%H%M%S", &tm);
-  fs::path run = data / "runs" / stamp;
+  fs::path run = runs / stamp;
   try {
     acfa::guard_write(run);
-    fs::create_directories(data / "runs");
-    for (int n = 2; !fs::create_directory(run) && n < 1000; ++n) run = data / "runs" / (std::string(stamp) + "-" + std::to_string(n));
-    if (c.keep_runs) prune_runs(data / "runs", c.keep_runs);
+    fs::create_directories(runs);
+    for (int n = 2; !fs::create_directory(run) && n < 1000; ++n) run = runs / (std::string(stamp) + "-" + std::to_string(n));
+    if (c.keep_runs) prune_runs(runs, c.keep_runs);
     c.run_dir = run.string();
     log_open((run / "acfa.log").string());
   } catch (const std::exception& e) {
@@ -224,7 +229,7 @@ int main(int argc, char** argv) {
   for (int i = 1; i < argc; ++i) {
     std::string a = argv[i];
     auto next = [&]() -> std::string { return i + 1 < argc ? argv[++i] : std::string(); };
-    if (a == "--data" || a == "--user" || a == "--settings" || a == "--keep-runs") next();  // read above
+    if (a == "--data" || a == "--user" || a == "--settings" || a == "--keep-runs" || a == "--runs") next();  // read above
     else if (a == "--safe-mode") continue;  // read above
     else if (a == "--disc") c.disc_root = next();
     else if (a == "--log-level") level = next();

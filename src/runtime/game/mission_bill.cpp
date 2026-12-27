@@ -33,16 +33,35 @@ using Clock = std::chrono::steady_clock;
 std::mutex g_snapshot_mutex;
 Snapshot g_snapshot;
 
+void write_line(const char* path, const std::string& line);
+
+// The g13pad health feed (its docs/notes/feed-contract.md): armor as the health bar and up to
+// three readouts on one row of 26 characters, so the labels are short: the rank the pay would
+// earn (EST while the reward is estimated, DEBT below zero) with the net pay, AM ammunition,
+// RP repairs. The line expires by its ttl if the game dies; "wait" when a mission ends.
+std::string g13_line(const Snapshot& s) {
+  if (!s.valid) return "wait ttl 4\n";
+  std::string pay = s.net < 0 ? strprintf("DEBT %lld", (long long)-s.net)
+                    : s.estimated ? strprintf("EST %lld", (long long)s.net)
+                                  : strprintf("%c %lld", s.rank, (long long)s.net);
+  return strprintf("%d/%d count %s count AM %lld count RP %lld ttl 4\n", std::max(s.ap, 0), std::max(s.ap_max, 1),
+                   pay.c_str(), (long long)s.ammo, (long long)s.repair);
+}
+
 void publish(Snapshot s) {
   {
     std::lock_guard lock(g_snapshot_mutex);
     g_snapshot = s;
   }
+  if (const char* feed = std::getenv("ACFA_G13_FEED"); feed && *feed) write_line(feed, g13_line(s));
   const char* path = std::getenv("ACFA_BILL_FILE");
   if (!path || !*path) return;
-  std::string line = s.valid ? strprintf("valid=1 est=%d t=%d repair=%lld ammo=%lld gross=%lld net=%lld rank=%c next=%lld\n",
+  write_line(path, s.valid ? strprintf("valid=1 est=%d t=%d repair=%lld ammo=%lld gross=%lld net=%lld rank=%c next=%lld\n",
       s.estimated, s.seconds, (long long)s.repair, (long long)s.ammo, (long long)s.gross, (long long)s.net,
-      s.rank, (long long)s.next) : "valid=0\n";
+      s.rank, (long long)s.next) : "valid=0\n");
+}
+
+void write_line(const char* path, const std::string& line) {
   std::string tmp = path + strprintf(".%lld.tmp", (long long)Clock::now().time_since_epoch().count());
   try {
     acfa::guard_write(path);
@@ -218,7 +237,7 @@ Money ammunition(u32 controller, std::string* log) {
   return total + charge(6, vt, s16(r16(quantity + 16)), r16(price + 40), left, log);
 }
 
-calc::Expenses participant(u32 vector, u32 index, u32 common, std::string* log) {
+calc::Expenses participant(u32 vector, u32 index, u32 common, std::string* log, int* base_out = nullptr) {
   u32 pilot = checked("participant", r32(vector + 4 * index), 12, 0x1223770);
   u32 ac = checked("AC", r32(pilot + 8), 736, 0x122fdf0);
   checked("AP component", ac + 716, 20, 0x1227168);
@@ -230,6 +249,7 @@ calc::Expenses participant(u32 vector, u32 index, u32 common, std::string* log) 
   if (!(base >= 1 && base < 0x1p31f && scaled > 0 && std::isfinite(scaled) && current >= 0 && current < 0x1p31f))
     throw Unavailable{strprintf("AC=0x%x base=%g scaled=%g current=%g", ac, base, scaled, current)};
   int lost = int(base) - int(current + 0.5f);
+  if (base_out) *base_out = int(base);
 
   u32 controller = checked("AC controller", r32(ac + 256), 688 + 132, 0x1229ca8);
   u32 assembly = checked("assembly", controller + 688, 132, 0x120a580);
@@ -296,7 +316,8 @@ void sample(u32 sortie, Clock::time_point now) {
                         id, difficulty, row.basic, row.basic_type, row.special, row.special_type,
                         row.waive_ammo, row.waive_repair, t[0], t[1], t[2], t[3], t[4], percent);
   }
-  auto player = participant(begin, pair ? 0 : local, common, first ? &details : nullptr);
+  int base_ap = 0;
+  auto player = participant(begin, pair ? 0 : local, common, first ? &details : nullptr, &base_ap);
   calc::Expenses companion;
   if (pair) companion = participant(begin, 1, common, first ? &details : nullptr);
   // 0xe4db0 dispatches class-specific visitors. Until those are identified,
@@ -304,7 +325,7 @@ void sample(u32 sortie, Clock::time_point now) {
   auto bill = calc::settle(row, seconds, player, companion, percent);
   m.last = Prediction{bill, player.lost};
   Snapshot s{true, bill.estimated, int(seconds), bill.repair, bill.ammo, bill.gross, bill.net,
-             calc::letter(bill.rank), calc::next_rank(row, bill.balance, bill.rank)};
+             calc::letter(bill.rank), calc::next_rank(row, bill.balance, bill.rank), base_ap - player.lost, base_ap};
   if (first) LOG_I("bill", "%s", details.c_str());
   if (now >= m.next_log) {
     LOG_I("bill", "bill: t=%d ap_lost=%d repair=%lld ammo=%lld gross=%lld net=%lld rank=%c estimated=%d",
