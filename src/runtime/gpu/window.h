@@ -12,6 +12,8 @@ void window_dpi_aware();
 bool window_create(const std::string& title, int client_w, int client_h, bool visible);
 void* window_handle();   // HWND
 bool window_pump();      // processes pending messages; false once the window was destroyed
+// Consumes F9 only while frame dumps are configured. Queue one request per initial keydown.
+bool frame_dump_key(bool pressed);
 bool window_close_requested();
 void window_set_title(const std::string& title);
 // Borderless fullscreen on the window's monitor (also toggled with F11 or Alt+Enter).

@@ -290,6 +290,7 @@ void request_close(bool dialog, bool shortcut) {
 }
 
 void on_key(const SDL_KeyboardEvent& e, bool dialog, bool overlay) {
+  if (e.scancode == SDL_SCANCODE_F9 && frame_dump_key(e.down && !e.repeat)) return;
   if (e.down && !e.repeat && !input_isolated()) keyguide::note_keyboard_mouse();
   if (e.down && !input_isolated() && game::ac_test_key(e.repeat)) return;
   if (e.scancode == SDL_SCANCODE_F2) {

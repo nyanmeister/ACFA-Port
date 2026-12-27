@@ -183,6 +183,25 @@ The folder is read when the game starts. Remove the files to play with the game'
 
 If **TRY IN AC TEST** gets stuck, set `ACFA_AC_TEST=walk` before starting the game to use the menu walk every time.
 
+## Developer notes
+
+### Looking at a frame
+
+Set `ACFA_FRAME_DUMP=/tmp/acfa-frames` in the game's environment before launch. Press **F9** or run `touch /tmp/acfa-frames/dump`. The renderer consumes the file at a flip and records through the next flip. Readback and PNG compression can stall the game. Each request gets a new `frame-001/`, `frame-002/`, etc.
+
+- Start with `passes.txt` and `pass-01.png`, `pass-02.png`, etc. A pass groups draws and clears to the same colour targets. Images preserve alpha and use the render resolution. Float channels clamp to [0, 1]. Extra MRTs get suffixes like `-B`. Depth-only passes have no colour image. `final.png` is the game picture before PC grading, letterboxing and overlays.
+- `draws.tsv` lists submitted game draws. Follow `rt:3` to pass 3 or `rt:earlier` to a retained surface. Sizes are guest pixels, rectangles are x,y,width,height, and counts are submitted vertices or indices. Blend factors and equations pack RGB in the low 16 bits and alpha in the high 16. `fullscreen` checks a triangle or two-triangle quad against the viewport and scissor before depth and alpha tests.
+- For full-screen draws, `fp-<id>.hlsl` is the compiled shader's source. `fp-<id>.txt` lists the effective values per draw, with decimal `const` equal to the index in `fc[]`. Use the hexadecimal `fp` column for experiments.
+
+Set these before launch, independently of dumping. Try one change at a time and restart to change it. Replace the example IDs with ones from your frame.
+
+| Environment setting | Effect |
+| --- | --- |
+| `ACFA_FP_SKIP=0123456789abcdef,0123456789abcde0` | Omit draws using these programs. SKIP wins over COPY. |
+| `ACFA_FP_COPY=0123456789abcdef` | Sample unit 0 at the draw's first texture coordinate and output that colour. Accepts comma-separated IDs. |
+| `ACFA_FP_CONST='0123456789abcdef:0:1,0,0,1;0123456789abcdef:2:0,0,0,0'` | Replace one or more four-float constants on every matching draw. |
+| `ACFA_FOG_SCALE=0.5` | Halve the fog blend from the RSX fog factor. Use 0 to disable it or 1 for the original. Shaders computing haze from raw distance can still apply it. |
+
 ## Community
 
 For more ports, questions, discussion and help join the [Discord](https://discord.gg/Z7pbJ2unX).

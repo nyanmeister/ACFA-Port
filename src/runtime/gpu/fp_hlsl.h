@@ -22,6 +22,7 @@ struct FpInfo {
   u32 size = 0;          // ucode bytes (instructions + inline constants)
   u32 tex_mask = 0;      // texture units sampled
   bool uses_kil = false;
+  bool reads_fog = false;  // attribute 3, either the raw coordinate or the visibility factor
   std::vector<u32> const_offsets;  // byte offset of each inline constant slot -> fc[i]
   std::string error;
 };
@@ -36,7 +37,8 @@ inline u32 fp_word(const u8* p) { return (u32(p[0]) << 8 | p[1]) | (u32(p[2]) <<
 //     fp_fog = (mode, p0, p1, 0); tex_scale[i] = (1/w, 1/h, 1/d, unnormalized flag)
 //   cbuffer FpConst : b3 { float4 fc[256]; }  inline constants, in order (info->const_offsets)
 //   textures t0..t15 / samplers s0..s15, and the VS outputs TEXCOORD0..15 (TEXCOORD0 = clip pos).
-std::string fp_to_hlsl(const u8* ucode, u32 max_bytes, const FpEnv& env, FpInfo* info);
+std::string fp_to_hlsl(const u8* ucode, u32 max_bytes, const FpEnv& env, FpInfo* info,
+                       float fog_scale = 1, bool copy_tex0 = false);
 
 // Scans the program: total size in bytes (0 if no END within max_bytes), a hash of the
 // instruction words (inline constants excluded) and the constant slot offsets.

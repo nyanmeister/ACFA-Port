@@ -5,6 +5,7 @@
 
 #include <algorithm>
 #include <atomic>
+#include <bit>
 #include <chrono>
 #include <cmath>
 #include <cstdio>
@@ -737,8 +738,8 @@ void present_texture(ID3D11ShaderResourceView* srv, u32 src_w, u32 src_h, const 
   }
 }
 
-bool read_back_last_frame(std::vector<u8>& rgba, u32& w, u32& h) {
-  if (!g_last || !g_grade_ps) return read_back_texture(g_last, rgba, w, h);
+bool read_back_last_frame(std::vector<u8>& rgba, u32& w, u32& h, bool apply_grade) {
+  if (!apply_grade || !g_last || !g_grade_ps) return read_back_texture(g_last, rgba, w, h);
   auto* graded = copy_last(g_last_w, g_last_h, g_grade_ps);
   bool ok = read_back_texture(graded, rgba, w, h);
   if (graded) graded->Release();
@@ -811,6 +812,26 @@ void poll_captures(const std::function<void(u32 index, std::vector<u8>&& rgba, u
   }
 }
 
+float half_to_float(u16 h) {
+  u32 s = u32(h >> 15) << 31, e = (h >> 10) & 31, mnt = h & 1023, f;
+  if (!e) {
+    if (!mnt) f = s;
+    else {
+      e = 113;
+      while (!(mnt & 1024)) {
+        mnt <<= 1;
+        --e;
+      }
+      f = s | (e << 23) | ((mnt & 1023) << 13);
+    }
+  } else if (e == 31) {
+    f = s | 0x7f800000u | (mnt << 13);
+  } else {
+    f = s | ((e + 112) << 23) | (mnt << 13);
+  }
+  return std::bit_cast<float>(f);
+}
+
 bool read_back_texture(ID3D11Texture2D* tex, std::vector<u8>& rgba, u32& w, u32& h) {
   if (!tex) return false;
   D3D11_TEXTURE2D_DESC td{};
@@ -832,7 +853,24 @@ bool read_back_texture(ID3D11Texture2D* tex, std::vector<u8>& rgba, u32& w, u32&
   w = td.Width;
   h = td.Height;
   rgba.resize(size_t(w) * h * 4);
-  for (u32 y = 0; y < h; ++y) std::memcpy(&rgba[size_t(y) * w * 4], static_cast<u8*>(ms.pData) + size_t(y) * ms.RowPitch, w * 4);
+  auto unorm = [](float f) -> u8 { return f > 0 ? u8(std::min(f, 1.0f) * 255.0f + 0.5f) : 0; };
+  for (u32 y = 0; y < h; ++y) {
+    const u8* row = static_cast<const u8*>(ms.pData) + size_t(y) * ms.RowPitch;
+    u8* out = &rgba[size_t(y) * w * 4];
+    if (td.Format == DXGI_FORMAT_R16G16B16A16_FLOAT) {
+      for (u32 i = 0; i < w * 4; ++i) out[i] = unorm(half_to_float(acfa::rd_le16(row + i * 2)));
+    } else if (td.Format == DXGI_FORMAT_R32G32B32A32_FLOAT) {
+      for (u32 i = 0; i < w * 4; ++i) out[i] = unorm(std::bit_cast<float>(acfa::rd_le32(row + i * 4)));
+    } else if (td.Format == DXGI_FORMAT_R32_FLOAT) {
+      for (u32 x = 0; x < w; ++x) {
+        out[4 * x] = unorm(std::bit_cast<float>(acfa::rd_le32(row + x * 4)));
+        out[4 * x + 1] = out[4 * x + 2] = 0;
+        out[4 * x + 3] = 255;
+      }
+    } else {
+      std::memcpy(out, row, w * 4);
+    }
+  }
   g_dev.ctx->Unmap(st, 0);
   st->Release();
   return true;

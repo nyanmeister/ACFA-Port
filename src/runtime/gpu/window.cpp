@@ -413,6 +413,7 @@ LRESULT CALLBACK wndproc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
     case WM_KEYDOWN:
     case WM_SYSKEYDOWN: {
       bool repeat = lp & (1 << 30);
+      if (wp == VK_F9 && frame_dump_key(!repeat)) return 0;
       if (!repeat && !input_isolated()) keyguide::note_keyboard_mouse();
       if (!input_isolated() && game::ac_test_key(repeat)) return 0;
       if (wp == VK_F2) {
@@ -444,6 +445,7 @@ LRESULT CALLBACK wndproc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
     }
     case WM_KEYUP:
     case WM_SYSKEYUP:
+      if (wp == VK_F9 && frame_dump_key(false)) return 0;
       if (wp == VK_F2) return 0;
       input_key(u32(wp), false);  // releases always reach the key state (no stuck keys)
       if (overlay && !dialog) ui::on_key(u32(wp), false, false);

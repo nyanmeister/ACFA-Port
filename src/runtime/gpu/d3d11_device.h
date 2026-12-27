@@ -42,13 +42,14 @@ void present_closing_notice();
 void request_exclusive(bool on, u32 w = 0, u32 h = 0, u32 hz = 0);
 bool exclusive_active();
 // Copies the last presented frame to CPU memory (RGBA8) for captures (waits for the GPU).
-bool read_back_last_frame(std::vector<u8>& rgba, u32& w, u32& h);
+bool read_back_last_frame(std::vector<u8>& rgba, u32& w, u32& h, bool graded = true);
 // Captures without stalling the frame: begin_capture copies the last presented frame into a
 // staging texture; poll_captures (once per frame) reads back the copies the GPU has finished and
 // passes their pixels to `done` (RGBA8, tightly packed).
 void begin_capture(u32 index);
 void poll_captures(const std::function<void(u32 index, std::vector<u8>&& rgba, u32 w, u32 h)>& done);
-// Copies level 0 of a 4-byte-per-pixel texture to CPU memory (diagnostics).
+float half_to_float(u16 h);
+// Copies level 0 to RGBA8. Float render targets are clamped, R32 supplies (r,0,0,1).
 bool read_back_texture(ID3D11Texture2D* tex, std::vector<u8>& rgba, u32& w, u32& h);
 
 }  // namespace rt::gpu

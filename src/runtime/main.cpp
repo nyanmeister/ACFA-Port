@@ -10,7 +10,6 @@
 #endif
 
 #include <algorithm>
-#include <atomic>
 #include <chrono>
 #include <cstdio>
 #include <cstdlib>
@@ -56,9 +55,6 @@ void spu_dump();
 void sync_dump();
 }
 void lwmutex_dump();
-namespace gpu {
-extern std::atomic<int> g_capture_requests;
-}
 }  // namespace rt
 
 using namespace rt;

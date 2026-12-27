@@ -5,6 +5,7 @@
 #include "runtime/gpu/fp_hlsl.h"
 
 #include <algorithm>
+#include <charconv>
 #include <cstdint>
 #include <cstring>
 #include <map>
@@ -90,7 +91,9 @@ class Emitter {
       case 0: return "wpos";
       case 1: return "col0";
       case 2: return "col1";
-      case 3: return "fogc";
+      case 3:
+        info_->reads_fog = true;
+        return "fogc";
       case 14: return "ssa";
       case 15: fail("invalid input register 15"); return "float4(0, 0, 0, 0)";
       default: break;
@@ -497,7 +500,7 @@ u32 fp_scan(const u8* ucode, u32 max_bytes, u64* code_hash, std::vector<u32>* co
   return size;
 }
 
-std::string fp_to_hlsl(const u8* ucode, u32 max_bytes, const FpEnv& env, FpInfo* info) {
+std::string fp_to_hlsl(const u8* ucode, u32 max_bytes, const FpEnv& env, FpInfo* info, float fog_scale, bool copy_tex0) {
   *info = FpInfo{};
   std::vector<Slot> slots;
   u32 size = 0;
@@ -508,7 +511,10 @@ std::string fp_to_hlsl(const u8* ucode, u32 max_bytes, const FpEnv& env, FpInfo*
   info->size = size;
   Emitter em(slots, env, info);
   std::string body;
-  em.range(0, u32(slots.size()), 0, body);
+  if (copy_tex0)
+    body = "  R.r[0] = " + em.sample(0, TEX, "tc[0]", "", "") + ";\n";
+  else
+    em.range(0, u32(slots.size()), 0, body);
 
   std::string s;
   s += "cbuffer FpState : register(b2) { float4 fp_wpos; uint4 fp_flags; float4 fp_alpha; float4 fp_fog; float4 tex_scale[16]; };\n";
@@ -530,7 +536,7 @@ std::string fp_to_hlsl(const u8* ucode, u32 max_bytes, const FpEnv& env, FpInfo*
   s += "void prog(inout Regs R) {\n" + body + "}\n";
   s += "struct PsOut { float4 c0 : SV_Target0;";
   for (u32 i = 1; i < env.mrt_count; ++i) s += " float4 c" + std::to_string(i) + " : SV_Target" + std::to_string(i) + ";";
-  if (env.depth_export) s += " float depth : SV_Depth;";
+  if (env.depth_export && !copy_tex0) s += " float depth : SV_Depth;";
   s += " };\n";
   s += "PsOut main(PsIn i, bool front : SV_IsFrontFace) {\n";
   s += "  hpos = i.o0; inv_w = (1.0 / hpos.w).xxxx; lc = 0;\n";
@@ -541,18 +547,27 @@ std::string fp_to_hlsl(const u8* ucode, u32 max_bytes, const FpEnv& env, FpInfo*
   s += "  wpos = float4(sp.x - off, wy - off, i.pos.z, inv_w.x);\n";
   s += "  bool back = fp_wpos.w != 0 && !front;\n";
   s += "  col0 = saturate(back ? i.o3 : i.o1); col1 = saturate(back ? i.o4 : i.o2);\n";
-  s += "  fogc = float4(i.o5.x, fp_fog_factor(i.o5.x), 0, 0);\n";
+  // fogc.y is visibility. Scale the complementary blend after saturation, so even
+  // exp/exp2 and the fully fogged plateau obey the same scale. Keep fogc.x raw.
+  std::string visibility = "fp_fog_factor(i.o5.x)";
+  if (info->reads_fog && fog_scale != 1) {
+    char buf[32];
+    auto end = std::to_chars(buf, buf + sizeof buf, fog_scale, std::chars_format::scientific).ptr;
+    visibility = fog_scale == 0 ? "1.0" : "1.0 - saturate(" + std::string(buf, end) + " * (1.0 - " + visibility + "))";
+  }
+  s += "  fogc = float4(i.o5.x, " + visibility + ", 0, 0);\n";
   s += "  tc[0] = i.o7; tc[1] = i.o8; tc[2] = i.o9; tc[3] = i.o10; tc[4] = i.o11; tc[5] = i.o12; tc[6] = i.o13; tc[7] = i.o14;\n";
   s += "  tc[8] = i.o15; tc[9] = i.o6;\n";
   s += "  [unroll] for (int k = 0; k < 10; ++k) if ((fp_flags.x >> k) & 1) tc[k] = float4(tc[k].xy, 0, hpos.w);\n";
   s += "  ssa = front ? float4(1, 1, 1, 1) : float4(-1, -1, -1, -1);\n";
   s += "  Regs R = (Regs)0;\n  prog(R);\n  PsOut o;\n";
   static const int kOut32[4] = {0, 2, 3, 4}, kOut16[4] = {0, 4, 6, 8};
-  for (u32 c = 0; c < env.mrt_count; ++c)
-    s += "  o.c" + std::to_string(c) + " = " +
-         (env.fp32_exports ? "R.r[" + std::to_string(kOut32[c]) + "]" : "R.h[" + std::to_string(kOut16[c]) + "]") + ";\n";
+  for (u32 c = 0; c < env.mrt_count; ++c) {
+    std::string value = env.fp32_exports ? "R.r[" + std::to_string(kOut32[c]) + "]" : "R.h[" + std::to_string(kOut16[c]) + "]";
+    s += "  o.c" + std::to_string(c) + " = " + (copy_tex0 ? "R.r[0]" : value) + ";\n";
+  }
   s += "  if (fp_flags.y != 0 && !fp_cmp(fp_flags.y - 1, o.c0.a, fp_alpha.x)) discard;\n";
-  if (env.depth_export) s += "  o.depth = R.r[1].z;\n";
+  if (env.depth_export && !copy_tex0) s += "  o.depth = R.r[1].z;\n";
   s += "  return o;\n}\n";
   return s;
 }
